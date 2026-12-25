@@ -72,6 +72,11 @@ function UserAvatar({ name, avatar, size = 36 }) {
 }
 
 export default function CommentsSection({ songId }) {
+  const { user } = useAuth();
+  return <Discussion key={songId + ':' + (user?.id || 'guest')} songId={songId} />;
+}
+
+function Discussion({ songId }) {
   const { user, isLoaded, openSignIn } = useAuth();
   const { t } = useLanguage();
 
@@ -96,28 +101,67 @@ export default function CommentsSection({ songId }) {
 
   const mainInputRef = useRef(null);
 
+  const [loadError, setLoadError] = useState(false);
+  const [actionError, setActionError] = useState('');
+  const [totalCount, setTotalCount] = useState(null);
+  const [page, setPage] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const pendingLikes = useRef(new Set());
+  const published = useRef(new Map());
+  const draftKey = user?.id ? 'discussion:' + songId + ':' + user.id : null;
   useEffect(() => {
-    fetchComments();
-  }, [songId]);
-
-  const fetchComments = async () => {
+    if (!draftKey) return;
     try {
-      const res = await fetch(`/api/comments?songId=${encodeURIComponent(songId)}`);
-      if (res.ok) {
-        const data = await res.json();
-        setRawComments(data.comments || []);
-      }
-    } catch (err) {
-      console.error('Failed to load comments:', err);
-    } finally {
-      setLoading(false);
-    }
-  };
+      const draft = JSON.parse(sessionStorage.getItem(draftKey) || '{}');
+      setMainText(draft.main || '');
+      setReplyTextMap(draft.replies || {});
+      if (draft.main) setIsFocused(true);
+    } catch {}
+  }, [draftKey]);
+
+  useEffect(() => {
+    if (!draftKey) return;
+    try {
+      sessionStorage.setItem(draftKey, JSON.stringify({ main: mainText, replies: replyTextMap }));
+    } catch {}
+  }, [draftKey, mainText, replyTextMap]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true);
+    setLoadError(false);
+    const query = new URLSearchParams({ songId, sort: sortBy, page: String(page) });
+    fetch('/api/comments?' + query, { signal: controller.signal, cache: 'no-store' })
+      .then(res => {
+        if (!res.ok) throw new Error('Load failed');
+        return res.json();
+      })
+      .then(data => {
+        if (controller.signal.aborted) return;
+        for (const item of data.comments) published.current.delete(item._id);
+        setRawComments(prev => {
+          const all = [...(page ? prev : []), ...data.comments, ...published.current.values()];
+          return [...new Map(all.map(item => [item._id, item])).values()];
+        });
+        setTotalCount(Math.max(data.total, data.comments.length + published.current.size));
+        setHasMore(data.hasMore);
+      })
+      .catch(() => { if (!controller.signal.aborted) setLoadError(true); })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [songId, sortBy, page, retry, user?.id]);
+
+  function publishedComment(comment) {
+    published.current.set(comment._id, comment);
+    setRawComments(prev => [comment, ...prev.filter(c => c._id !== comment._id)]);
+    setTotalCount(count => (count || 0) + 1);
+  }
 
   // Group into Top-level comments and Replies map
-  const { topLevelComments, repliesMap, totalCount } = useMemo(() => {
+  const { topLevelComments, repliesMap } = useMemo(() => {
     const top = [];
-    const repMap = {};
+    const repMap = Object.create(null);
 
     for (const c of rawComments) {
       if (!c.parentId) {
@@ -140,7 +184,7 @@ export default function CommentsSection({ songId }) {
       repMap[key].sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
     }
 
-    return { topLevelComments: top, repliesMap: repMap, totalCount: rawComments.length };
+    return { topLevelComments: top, repliesMap: repMap };
   }, [rawComments, sortBy]);
 
   // Handle Like / Unlike
@@ -150,39 +194,36 @@ export default function CommentsSection({ songId }) {
       return;
     }
 
-    // Optimistic toggle
-    setRawComments((prev) =>
-      prev.map((c) => {
-        if (c._id !== commentId) return c;
-        const nextIsLiked = !c.isLiked;
-        const nextLikes = nextIsLiked ? (c.likes || 0) + 1 : Math.max(0, (c.likes || 0) - 1);
-        return { ...c, isLiked: nextIsLiked, likes: nextLikes };
-      })
-    );
-
+    const previous = rawComments.find(c => c._id === commentId);
+    if (!previous || pendingLikes.current.has(commentId)) return;
+    pendingLikes.current.add(commentId);
+    setActionError('');
+    const apply = (isLiked, likes) => {
+      const update = c => c._id === commentId ? { ...c, isLiked, likes } : c;
+      setRawComments(prev => prev.map(update));
+      if (published.current.has(commentId)) published.current.set(commentId, update(previous));
+    };
+    apply(!previous.isLiked, Math.max(0, previous.likes + (previous.isLiked ? -1 : 1)));
     try {
       const res = await fetch('/api/comments', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ commentId, action: 'toggle' }),
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ commentId, action: previous.isLiked ? 'unlike' : 'like' }),
       });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.success) {
-          setRawComments((prev) =>
-            prev.map((c) => (c._id === commentId ? { ...c, likes: data.likes, isLiked: data.isLiked } : c))
-          );
-        }
-      }
-    } catch (err) {
-      console.error('Failed to like comment:', err);
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error('Rejected');
+      apply(data.isLiked, data.likes);
+    } catch {
+      apply(previous.isLiked, previous.likes);
+      setActionError(t('लाइक नहि भेल। फेर प्रयास करू।', 'Like not saved. Try again.'));
+    } finally {
+      pendingLikes.current.delete(commentId);
     }
   };
 
   // Post top-level comment
   const handlePostMainComment = async (e) => {
     e.preventDefault();
-    if (!mainText.trim() || !user) return;
+    if (mainStatus === 'submitting' || !mainText.trim() || !user) return;
 
     setMainStatus('submitting');
     setMainError('');
@@ -194,11 +235,10 @@ export default function CommentsSection({ songId }) {
         body: JSON.stringify({
           songId,
           text: mainText.trim(),
-          authorName: user.name,
-          authorAvatar: user.avatar,
         }),
       });
 
+      if (res.status === 401) openSignIn();
       const data = await res.json();
 
       if (res.ok && data.success) {
@@ -217,7 +257,7 @@ export default function CommentsSection({ songId }) {
           isLiked: false,
           createdAt: new Date().toISOString(),
         };
-        setRawComments((prev) => [newComment, ...prev]);
+        publishedComment(newComment);
       } else {
         setMainStatus('error');
         setMainError(data.reason || data.error || 'Comment could not be published.');
@@ -231,7 +271,7 @@ export default function CommentsSection({ songId }) {
   // Post reply to a comment
   const handlePostReply = async (parentId, replyAuthor) => {
     const text = (replyTextMap[parentId] || '').trim();
-    if (!text || !user) return;
+    if (replyStatusMap[parentId] === 'submitting' || !text || !user) return;
 
     setReplyStatusMap((prev) => ({ ...prev, [parentId]: 'submitting' }));
     setReplyErrorMap((prev) => ({ ...prev, [parentId]: '' }));
@@ -244,11 +284,10 @@ export default function CommentsSection({ songId }) {
           songId,
           parentId,
           text,
-          authorName: user.name,
-          authorAvatar: user.avatar,
         }),
       });
 
+      if (res.status === 401) openSignIn();
       const data = await res.json();
 
       if (res.ok && data.success) {
@@ -271,7 +310,7 @@ export default function CommentsSection({ songId }) {
           createdAt: new Date().toISOString(),
         };
 
-        setRawComments((prev) => [...prev, newReply]);
+        publishedComment(newReply);
       } else {
         setReplyStatusMap((prev) => ({ ...prev, [parentId]: 'error' }));
         setReplyErrorMap((prev) => ({
@@ -302,13 +341,13 @@ export default function CommentsSection({ songId }) {
   };
 
   return (
-    <div className="glass-panel" style={{ padding: '28px 24px', borderRadius: '16px', background: 'rgba(11, 14, 26, 0.65)' }}>
+    <div className="glass-panel discussion-panel" style={{ padding: '28px 24px', borderRadius: '16px', background: 'rgba(11, 14, 26, 0.65)' }}>
       {/* Header: Total Count & Sort Filter */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '28px', flexWrap: 'wrap', gap: '12px' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
           <MessageSquare size={22} color="#EAB308" />
           <h3 className="font-traditional" style={{ fontSize: '1.4rem', color: '#FAFAFA', margin: 0 }}>
-            {totalCount} {t('टिप्पणी', 'Comments')}
+            {totalCount ?? '…'} {t('टिप्पणी', 'Comments')}
           </h3>
         </div>
 
@@ -316,7 +355,7 @@ export default function CommentsSection({ songId }) {
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
           <button
             type="button"
-            onClick={() => setSortBy('top')}
+            onClick={() => { setPage(0); setSortBy('top'); }}
             style={{
               padding: '6px 14px',
               borderRadius: '999px',
@@ -333,7 +372,7 @@ export default function CommentsSection({ songId }) {
           </button>
           <button
             type="button"
-            onClick={() => setSortBy('newest')}
+            onClick={() => { setPage(0); setSortBy('newest'); }}
             style={{
               padding: '6px 14px',
               borderRadius: '999px',
@@ -406,11 +445,13 @@ export default function CommentsSection({ songId }) {
 
             <div style={{ flex: 1 }}>
               <textarea
+                disabled={mainStatus === 'submitting'}
+                aria-label={t('टिप्पणी', 'Comment')}
                 ref={mainInputRef}
                 value={mainText}
                 onFocus={() => setIsFocused(true)}
                 onChange={(e) => setMainText(e.target.value)}
-                placeholder={t('टिप्पणी जोड़ू... (AI Monitored)', 'Add a comment... (AI Monitored)')}
+                placeholder={t('अपन विचार लिखू…', 'Share your thoughts…')}
                 rows={isFocused ? 3 : 1}
                 maxLength={500}
                 style={{
@@ -428,11 +469,12 @@ export default function CommentsSection({ songId }) {
                 }}
               />
 
+              {isFocused && <small className="draft-counter">{mainText.length} / 500</small>}
               {/* Action Buttons underneath when focused */}
               {isFocused && (
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '10px', marginTop: '10px' }}>
                   <button
-                    type="button"
+                    type="button" disabled={mainStatus === "submitting"}
                     onClick={() => {
                       setMainText('');
                       setIsFocused(false);
@@ -508,7 +550,11 @@ export default function CommentsSection({ songId }) {
 
       {/* Top-Level Comments List */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: '26px' }}>
-        {loading ? (
+        {actionError && <p role="alert">{actionError}</p>}
+        {loadError && <button className="btn-ghost" onClick={() => setRetry(n => n + 1)}>
+          {t('टिप्पणी लोड नहि भेल · फेर प्रयास करू', 'Comments unavailable · Retry')}
+        </button>}
+        {loadError && !rawComments.length ? null : loading && !page ? (
           <div style={{ color: 'var(--text-muted)', textAlign: 'center', padding: '30px 0' }}>{t("लोड भ' रहल अछि...", 'Loading comments...')}</div>
         ) : topLevelComments.length === 0 ? (
           <div style={{ textAlign: 'center', padding: '40px 0', color: 'var(--text-muted)' }}>
@@ -625,6 +671,8 @@ export default function CommentsSection({ songId }) {
                         <UserAvatar name={user?.name} avatar={user?.avatar} size={30} />
                         <div style={{ flex: 1 }}>
                           <textarea
+                            disabled={replyStatusMap[comment._id] === 'submitting'}
+                            aria-label={t('उत्तर', 'Reply')}
                             value={replyTextMap[comment._id] || ''}
                             onChange={(e) =>
                               setReplyTextMap((prev) => ({ ...prev, [comment._id]: e.target.value }))
@@ -814,6 +862,9 @@ export default function CommentsSection({ songId }) {
             );
           })
         )}
+        {hasMore && !loadError && <button className="btn-ghost" disabled={loading} onClick={() => setPage(p => p + 1)}>
+          {loading ? '…' : t('आओर टिप्पणी देखू', 'Load more comments')}
+        </button>}
       </div>
     </div>
   );

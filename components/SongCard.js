@@ -8,8 +8,8 @@ import AddToPlaylistModal from './playlist/AddToPlaylistModal';
 import { usePlayer } from '../context/PlayerContext';
 import { useLanguage } from '../context/LanguageContext';
 
-export default function SongCard({ song }) {
-  const { playTrack, currentTrack, isPlaying } = usePlayer();
+export default function SongCard({ song, queue }) {
+  const { playTrack, playPlaylist, togglePlay, currentTrack, isPlaying } = usePlayer();
   const { t, isEnglish, isMaithiliPlus } = useLanguage();
   const [isFavorited, setIsFavorited] = useState(false);
   const [showPlaylistModal, setShowPlaylistModal] = useState(false);
@@ -18,10 +18,11 @@ export default function SongCard({ song }) {
   const romanTitle = song?.title?.roman || '';
   // In English mode, prefer Roman title; otherwise Devanagari
   const displayTitle = isEnglish ? (romanTitle || song?.title?.canonical || rawDevanagari) : rawDevanagari;
-  const secondaryTitle = isEnglish ? null : (isMaithiliPlus ? null : romanTitle);
+  const secondaryTitle = isEnglish || isMaithiliPlus || romanTitle.toLowerCase() === displayTitle.toLowerCase() ? null : romanTitle;
 
   const singer = song?.credits?.singer || (isEnglish ? 'Traditional' : 'पारंपरिक');
   const ytId = song?.youtube?.video_id || (song?.youtube?.url ? (song.youtube.url.match(/(?:v=|\/embed\/|youtu\.be\/|\/v\/)([a-zA-Z0-9_-]{11})/)?.[1]) : null);
+  const [artFailed, setArtFailed] = useState(false);
   const posterUrl = song?.poster?.image_url || (ytId ? `https://img.youtube.com/vi/${ytId}/hqdefault.jpg` : null);
   const hasYoutube = Boolean(song?.youtube?.url || song?.youtube?.video_id || ytId);
   const hasAudio = Boolean(song?.audio?.jiosaavn_url || song?.audio?.apple_music_url || song?.audio?.spotify_url || song?.audio?.hosted_audio_url);
@@ -36,7 +37,7 @@ export default function SongCard({ song }) {
 
   const songUrl = song?.slug ? (coverId ? `/songs/${song.slug}?cover=${encodeURIComponent(coverId)}` : `/songs/${song.slug}`) : '#';
 
-  const isCurrentPlaying = currentTrack?.song?.slug === song?.slug && isPlaying;
+  const isCurrentPlaying = currentTrack?.song?.id === song?.id && isPlaying;
 
   // Check favorite state in localStorage across guest and user keys
   useEffect(() => {
@@ -92,7 +93,10 @@ export default function SongCard({ song }) {
   const handlePlayClick = (e) => {
     e.preventDefault();
     e.stopPropagation();
-    playTrack(song);
+    const index = queue?.indexOf(song) ?? -1;
+    if (currentTrack?.song?.id === song.id) togglePlay();
+    else if (index >= 0) playPlaylist(queue, index);
+    else playTrack(song);
   };
 
   return (
@@ -163,9 +167,10 @@ export default function SongCard({ song }) {
                 </div>
               </div>
             </div>
-          ) : posterUrl ? (
+          ) : posterUrl && !artFailed ? (
             <img
               src={posterUrl}
+              onError={() => setArtFailed(true)}
               alt={displayTitle}
               loading="lazy"
               style={{
@@ -196,7 +201,7 @@ export default function SongCard({ song }) {
         <button
           className="song-card-play-btn"
           onClick={handlePlayClick}
-          aria-label={isEnglish ? `Play ${displayTitle}` : `बजाउ ${displayTitle}`}
+          aria-label={isCurrentPlaying ? t('रोकू', 'Pause') : isEnglish ? `Play ${displayTitle}` : `बजाउ ${displayTitle}`}
           title={isEnglish ? 'Play Song' : (isMaithiliPlus ? 'गीत बजाउ' : 'गीत बजाउ (Play)')}
           style={{
             position: 'absolute',

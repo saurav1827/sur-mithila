@@ -7,7 +7,7 @@ import { usePlayer } from '../context/PlayerContext';
 import {
   Play, Pause, X, Radio, Volume2, VolumeX,
   Maximize2, Minimize2, ChevronDown, BookOpen,
-  Disc, Mic, RotateCcw, Sparkles
+  Disc, Mic, RotateCcw, Sparkles, SkipForward
 } from 'lucide-react';
 import YoutubeIcon from './YoutubeIcon';
 import YouTube from 'react-youtube';
@@ -20,7 +20,7 @@ export default function GlobalPlayer() {
     currentTrack,
     isPlaying,
     setIsPlaying,
-    togglePlay,
+    togglePlay, finishTrack, confirmPlayback, showPlayerToast, autoplay, setAutoplay, queuedNext, playNext,
     closePlayer,
     currentTime,
     setCurrentTime,
@@ -94,12 +94,17 @@ export default function GlobalPlayer() {
   // Register HTML5 audio if audioUrl is present
   useEffect(() => {
     if (audioUrl && audioRef.current) {
-      registerPlayer(audioRef.current, 'audio');
-      if (isPlaying) {
-        audioRef.current.play().catch(() => {});
-      }
+      const audio = audioRef.current;
+      registerPlayer(audio, 'audio');
+      if (isPlaying) audio.play().catch(error => {
+        if (audio === audioRef.current && error.name === 'NotAllowedError') {
+          setIsPlaying(false);
+          showPlayerToast('Press Play to enable audio.');
+        }
+      });
+      return () => unregisterPlayer(audio);
     }
-  }, [audioUrl, registerPlayer, isPlaying]);
+  }, [audioUrl, registerPlayer, unregisterPlayer, isPlaying, currentTrack?.token, setIsPlaying, showPlayerToast]);
 
   // Clean up registration on unmount of mini-dock
   useEffect(() => {
@@ -233,6 +238,7 @@ export default function GlobalPlayer() {
 
   const onMiniDockReady = (event) => {
     miniDockPlayerRef.current = event.target;
+    if (currentTime > 0) { event.target.seekTo(currentTime, true); if (!isPlaying) event.target.pauseVideo(); }
     registerPlayer(event.target, 'youtube');
     if (isPlaying) {
       try { event.target.playVideo(); } catch (err) {}
@@ -240,9 +246,10 @@ export default function GlobalPlayer() {
   };
 
   const onMiniDockStateChange = (event) => {
-    if (event.data === 1 && !isPlaying && setIsPlaying) setIsPlaying(true);
+    if (event.target !== miniDockPlayerRef.current) return;
+    if (event.data === 1) confirmPlayback(event.target);
     else if (event.data === 2 && isPlaying && setIsPlaying) setIsPlaying(false);
-    else if (event.data === 0 && setIsPlaying) setIsPlaying(false);
+    else if (event.data === 0) finishTrack(event.target);
   };
 
   const toggleMiniDockFullscreen = (e) => {
@@ -264,6 +271,7 @@ export default function GlobalPlayer() {
       {/* HTML5 Audio Node */}
       {audioUrl && (
         <audio
+          key={currentTrack.token}
           ref={audioRef}
           src={audioUrl}
           autoPlay={isPlaying}
@@ -292,15 +300,16 @@ export default function GlobalPlayer() {
               setDuration(recording?.duration || song?.duration);
             }
           }}
-          onEnded={() => setIsPlaying && setIsPlaying(false)}
-          onPlay={() => setIsPlaying && setIsPlaying(true)}
+          onEnded={e => finishTrack(e.currentTarget)}
+          onError={() => { setIsPlaying(false); showPlayerToast('Audio unavailable. Try another song.'); }}
+          onPlaying={e => confirmPlayback(e.currentTarget)}
           onPause={() => setIsPlaying && setIsPlaying(false)}
           style={{ display: 'none' }}
         />
       )}
 
       {/* Floating Mini Video Dock for YouTube Playback when browsing OTHER pages (No lag, fixed bottom-right dock) */}
-      {youtubeId && !isCurrentSongPage && (
+      {youtubeId && !audioUrl && !isCurrentSongPage && (
         <div
           ref={miniDockRef}
           className="mini-video-dock"
@@ -341,12 +350,14 @@ export default function GlobalPlayer() {
               width: '100%',
               height: '100%',
               playerVars: {
-                autoplay: 1,
+                autoplay: 0,
                 controls: 1,
                 fs: 1,
                 modestbranding: 1
               }
             }}
+            key={currentTrack.token}
+            onError={() => { setIsPlaying(false); showPlayerToast('Video unavailable. Try another song.'); }}
             onReady={onMiniDockReady}
             onStateChange={onMiniDockStateChange}
             style={{ width: '100%', height: '100%' }}
@@ -852,6 +863,13 @@ export default function GlobalPlayer() {
                 {isPlaying ? <Pause size={20} fill="#FFFFFF" /> : <Play size={20} fill="#FFFFFF" style={{ marginLeft: '2px' }} />}
               </button>
 
+              {queuedNext && <button className="skip-queue" type="button" onClick={playNext}
+                aria-label={'Next: ' + formatSongTitle(queuedNext)} title={formatSongTitle(queuedNext)}>
+                <SkipForward size={18} fill="currentColor" />
+              </button>}
+              <label className="queue-switch">
+                <input type="checkbox" checked={autoplay} onChange={e => setAutoplay(e.target.checked)} /> Autoplay
+              </label>
               {/* Expand to Fullscreen Lyrics Button */}
               <button
                 onClick={() => setIsFullscreenLyrics(true)}

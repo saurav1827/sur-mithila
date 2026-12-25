@@ -11,10 +11,13 @@ export default function LyricsTheatre({ lyrics, canonicalTitle, writer, traditio
   const [tab, setTab] = useState(isEnglish ? 'roman' : 'devanagari'); // 'devanagari' | 'hindi' | 'roman'
   const [fontSize, setFontSize] = useState(1.2); // rem
   const [copied, setCopied] = useState(false);
-  const [autoScroll, setAutoScroll] = useState(true);
+  const [autoScroll, setAutoScroll] = useState(false);
   const [activeLineIdx, setActiveLineIdx] = useState(0);
 
-  const { isPlaying, currentTime, duration, currentTrack, seekTo, registerLyrics } = usePlayer();
+  const { isPlaying: playing, currentTime, duration, currentTrack, seekTo, registerLyrics } = usePlayer();
+  const isCurrent = Boolean(song?.slug && currentTrack?.song?.slug === song.slug);
+  const isPlaying = isCurrent && playing;
+  const [copyFailed, setCopyFailed] = useState(false);
   const scrollContainerRef = useRef(null);
 
   useEffect(() => {
@@ -22,7 +25,7 @@ export default function LyricsTheatre({ lyrics, canonicalTitle, writer, traditio
   }, [song?.slug, lyrics, registerLyrics]);
 
   const devanagariText = lyrics?.devanagari || lyrics?.raw_text || 'बोल उपलब्ध नहि अछि...';
-  const hindiTranslation = lyrics?.hindi || lyrics?.translation_hindi || 'हिंदी अनुवाद: ' + devanagariText;
+  const hindiTranslation = lyrics?.hindi || lyrics?.translation_hindi || '';
   const romanText = (lyrics?.roman && lyrics.roman.trim().length > 0)
     ? lyrics.roman
     : transliterateLyrics(devanagariText);
@@ -40,7 +43,7 @@ export default function LyricsTheatre({ lyrics, canonicalTitle, writer, traditio
     let lastSectionKey = '';
     return currentLines.map((rawLine, idx) => {
       // 1. Timestamp match [mm:ss]
-      const tsMatch = rawLine.match(/^\[(\d{2}:\d{2})\]\s*(.*)$/);
+      const tsMatch = rawLine.match(/^\[(\d{1,3}:\d{2}(?:\.\d{1,3})?)\]\s*(.*)$/);
       const timestamp = tsMatch ? tsMatch[1] : null;
       let text = tsMatch ? tsMatch[2].trim() : rawLine.trim();
 
@@ -108,7 +111,8 @@ export default function LyricsTheatre({ lyrics, canonicalTitle, writer, traditio
         lastSectionKey = currentSectionKey;
       }
 
-      let seconds = null;
+      const times = lyrics?.line_times;
+      let seconds = Array.isArray(times) && times.length === currentLines.length && Number.isFinite(times[idx]) ? times[idx] : null;
       if (timestamp) {
         const [m, s] = timestamp.split(':').map(Number);
         seconds = m * 60 + s;
@@ -127,7 +131,7 @@ export default function LyricsTheatre({ lyrics, canonicalTitle, writer, traditio
         isHeaderOnly: !text && !!sectionTitle
       };
     });
-  }, [currentLines]);
+  }, [currentLines, lyrics?.line_times]);
 
   // Precise line sync when timestamps exist, or fallback to proportional
   useEffect(() => {
@@ -162,22 +166,30 @@ export default function LyricsTheatre({ lyrics, canonicalTitle, writer, traditio
     if (autoScroll && scrollContainerRef.current) {
       const activeEl = scrollContainerRef.current.querySelector('.active-karaoke-line');
       if (activeEl) {
-        activeEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        const box = scrollContainerRef.current;
+        box.scrollBy({top: activeEl.getBoundingClientRect().top - box.getBoundingClientRect().top
+          + (activeEl.offsetHeight - box.clientHeight) / 2, behavior: 'smooth'});
       }
     }
   }, [activeLineIdx, autoScroll]);
 
-  const handleCopy = () => {
-    navigator.clipboard.writeText(currentFullText);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2200);
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(currentFullText);
+      setCopied(true);
+      setCopyFailed(false);
+    } catch {
+      setCopyFailed(true);
+      setCopied(false);
+    }
+    setTimeout(() => { setCopied(false); setCopyFailed(false); }, 2600);
   };
 
   const increaseFont = () => setFontSize(prev => Math.min(prev + 0.15, 2.2));
   const decreaseFont = () => setFontSize(prev => Math.max(prev - 0.15, 0.95));
   const resetFont = () => setFontSize(1.2);
 
-  const writerName = typeof writer === 'object' ? (writer.name || 'पारंपरिक') : (writer || 'पारंपरिक');
+  const writerName = writer && typeof writer === 'object' ? (writer.name || 'पारंपरिक') : (writer || 'पारंपरिक');
   const isVidyapati = writerName.includes('विद्यापति');
 
   // Detect if this song has multi-part narrative sections (like Ram Vivah)
@@ -219,7 +231,7 @@ export default function LyricsTheatre({ lyrics, canonicalTitle, writer, traditio
   }, [parsedLines, hasStructuredSections]);
 
   return (
-    <div className="lyrics-theatre-box" style={{ marginTop: '28px' }}>
+    <div id="song-lyrics" className="lyrics-theatre-box" style={{ marginTop: '28px' }}>
       {/* Header with Tools */}
       <div style={{
         display: 'flex',
@@ -245,10 +257,12 @@ export default function LyricsTheatre({ lyrics, canonicalTitle, writer, traditio
           </div>
           <div>
             <h2 className="font-traditional" style={{ fontSize: '1.45rem', color: '#F8FAFC', margin: 0 }}>
-              {t('गीतक बोल / Lyrics Theatre', 'Lyrics Theatre', 'गीतक बोल')}
+              {t('गीतक बोल', 'Lyrics', 'गीतक बोल')}
             </h2>
             <span style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
-              {t('तुल्यकालिक बोल (Spotify-Style Synchronized Lyrics)', 'Spotify-Style Interactive Synchronized Lyrics', 'तुल्यकालिक गीतक बोल')}
+              {isCurrent && !parsedLines.some(line => line.seconds !== null) && t('अनुमानित समय · ', 'Estimated timing · ')}{parsedLines.length} {t('पाँति', 'lines', 'पाँति')} · {isCurrent
+                ? t('पाँति चुनि गीत आगाँ बढ़ाउ', 'Tap a line to seek', 'पाँति चुनू')
+                : t('गीत संग बोल देखबाक लेल गीत बजाउ', 'Play this song to follow along', 'गीत बजाउ')}
             </span>
           </div>
         </div>
@@ -263,22 +277,23 @@ export default function LyricsTheatre({ lyrics, canonicalTitle, writer, traditio
             >
               {t('मैथिली (मूल)', 'Maithili', 'मूल मैथिली बोल')}
             </button>
-            <button
+            {hindiTranslation.trim() && <button
               onClick={() => setTab('hindi')}
               className={`lyrics-tab-btn ${tab === 'hindi' ? 'active' : ''}`}
             >
               {t('हिंदी अनुवाद', 'Hindi Translation', 'हिंदी अनुवाद')}
-            </button>
+            </button>}
             <button
               onClick={() => setTab('roman')}
               className={`lyrics-tab-btn ${tab === 'roman' ? 'active' : ''}`}
             >
-              {t('English / Roman', 'English Lyrics', 'रोमन लिपि')}
+              {t('Roman', 'Roman', 'रोमन लिपि')}
             </button>
           </div>
 
           {/* Auto Scroll Lock Toggle */}
           <button
+            aria-pressed={autoScroll}
             onClick={() => setAutoScroll(prev => !prev)}
             title={autoScroll ? t('Auto-scroll चालू अछि (Click to lock)', 'Auto-scroll is ON (Click to lock)', 'स्वचालित स्क्रॉल चालू अछि') : t('Auto-scroll बंद अछि (Click to follow)', 'Auto-scroll is OFF (Click to follow)', 'स्वचालित स्क्रॉल बंद अछि')}
             style={{
@@ -350,7 +365,7 @@ export default function LyricsTheatre({ lyrics, canonicalTitle, writer, traditio
             }}
           >
             {copied ? <Check size={14} /> : <Copy size={14} />}
-            <span>{copied ? t('कॉपी भेल!', 'Copied!', 'कॉपी भेल!') : t('कॉपी करू (Copy)', 'Copy Lyrics', 'कॉपी करू')}</span>
+            <span aria-live="polite">{copyFailed ? "Copy unavailable" : copied ? t('कॉपी भेल!', 'Copied!', 'कॉपी भेल!') : t('कॉपी करू (Copy)', 'Copy Lyrics', 'कॉपी करू')}</span>
           </button>
         </div>
       </div>
@@ -382,6 +397,8 @@ export default function LyricsTheatre({ lyrics, canonicalTitle, writer, traditio
       {/* Synchronized Karaoke-Style Lyrics Body */}
       <div
         ref={scrollContainerRef}
+        onWheel={() => setAutoScroll(false)}
+        onTouchMove={() => setAutoScroll(false)}
         className="karaoke-scroll-box"
         style={{
           marginTop: '20px',
@@ -526,8 +543,17 @@ export default function LyricsTheatre({ lyrics, canonicalTitle, writer, traditio
                 return (
                   <div
                     key={item.idx}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        e.currentTarget.click();
+                      }
+                    }}
                     onClick={() => {
                       setActiveLineIdx(item.idx);
+                      if (!isCurrent) return;
                       if (item.seconds !== null) {
                         seekTo(item.seconds);
                       } else if (duration > 0 && parsedLines.length > 0) {
@@ -633,28 +659,6 @@ export default function LyricsTheatre({ lyrics, canonicalTitle, writer, traditio
         })}
       </div>
 
-      {/* Cultural Provenance & Attribution Footer */}
-      <div style={{
-        marginTop: '20px',
-        display: 'flex',
-        flexWrap: 'wrap',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        gap: '14px',
-        fontSize: '0.82rem',
-        color: 'var(--text-muted)',
-        paddingTop: '16px',
-        borderTop: '1px solid rgba(255, 255, 255, 0.05)'
-      }}>
-        <span>रचयिता / Lyricist: <strong style={{ color: '#FDE047' }}>{writerName}</strong></span>
-        {traditionalRaga && <span>राग / Traditional Raag: <strong style={{ color: '#93C5FD' }}>{traditionalRaga}</strong></span>}
-        <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-          <span>प्रमाणिकता / Status:</span>
-          <strong style={{ color: 'var(--accent-emerald)', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-            ✓ सत्यापित (Verified)
-          </strong>
-        </span>
-      </div>
     </div>
   );
 }

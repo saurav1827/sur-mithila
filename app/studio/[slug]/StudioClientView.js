@@ -6,10 +6,10 @@ import { useAuth } from '../../../context/AuthContext';
 import { usePlayer } from '../../../context/PlayerContext';
 import {
   Mic, Square, Play, Pause, UploadCloud, ArrowLeft, RefreshCw, Sliders,
-  CheckCircle2, Disc, Activity, Download, Headphones, AlertTriangle, AlertCircle, X, Lock,
+  CheckCircle2, Disc, Activity, Download, Headphones, AlertTriangle, X, Lock,
 } from 'lucide-react';
 import YouTube from 'react-youtube';
-import LyricsTheatre from '../../../components/LyricsTheatre';
+import './studio.css';
 import { useLanguage } from '../../../context/LanguageContext';
 import { transliterateLyrics } from '../../../lib/slugs';
 import {
@@ -93,7 +93,7 @@ const ghostBtn = {
 /* Component                                                          */
 /* ------------------------------------------------------------------ */
 
-export default function StudioClientView({ song }) {
+export default function StudioClientView({ song, instrumentalUrl }) {
   const { user, isLoaded, openSignIn } = useAuth();
   const { t, formatSongTitle, isEnglish, isMaithiliPlus } = useLanguage();
   const { currentTrack, closePlayer } = usePlayer();
@@ -122,8 +122,7 @@ export default function StudioClientView({ song }) {
   const [isBackingPlaying, setIsBackingPlaying] = useState(false);
 
   // Mic / headphones
-  const [headphonesOk, setHeadphonesOk] = useState(false);
-  const [echoCancel, setEchoCancel] = useState(false);
+  const [echoCancel, setEchoCancel] = useState(true);
   const [monitorVoice, setMonitorVoice] = useState(false);
 
   // Mix (all adjustable live while recording, except sync offset)
@@ -146,9 +145,27 @@ export default function StudioClientView({ song }) {
 
   // Source selection: a hosted file can be mixed; YouTube audio cannot be captured.
   const youtubeId = song.youtube?.video_id || song.recordings?.[0]?.youtube?.video_id;
-  const backingUrl = song.audio?.hosted_audio_url || song.recordings?.[0]?.audio?.hosted_audio_url || null;
+  const hosted = instrumentalUrl;
+  const [source, setSource] = useState(hosted ? 'hosted' : youtubeId ? 'reference' : 'solo');
+  const [local, setLocal] = useState(null);
+  const [videoPlaying, setVideoPlaying] = useState(false);
+  const [videoState, setVideoState] = useState('loading');
+  const [starting, setStarting] = useState(false);
+  const backingUrl = source === 'file' ? local?.url : source === 'hosted' ? hosted : undefined;
   const canMix = Boolean(backingUrl) && !backingFailed;
-  const showYoutube = !canMix && Boolean(youtubeId);
+  const showYoutube = source === 'reference' && Boolean(youtubeId);
+  useEffect(() => () => { if (local) URL.revokeObjectURL(local.url); }, [local]);
+
+  function changeSource(next) {
+    if (next === source && next !== 'file') return;
+    pauseBacking();
+    setVideoState('loading');
+    playerTargetRef.current = null;
+    setBackingFailed(false);
+    setErrorMsg('');
+    setLineIdx(0);
+    setSource(next);
+  }
 
   // Refs
   const backingElRef = useRef(null);
@@ -180,14 +197,20 @@ export default function StudioClientView({ song }) {
   const singer = song.credits?.singer || (isEnglish ? 'Traditional' : 'पारंपरिक');
   const devanagariText = song.lyrics?.devanagari || song.lyrics?.raw_text || 'बोल उपलब्ध नहि अछि...';
   const romanText = song.lyrics?.roman || transliterateLyrics(devanagariText);
-  const lineTimes = song.lyrics?.line_times; // optional: seconds, one per non-empty line
+  const lineTimes = source === "hosted" || showYoutube ? song.lyrics?.line_times : null; // optional: seconds, one per non-empty line
 
   const lyricsLines = useMemo(
     () => (scriptMode === 'devanagari' ? devanagariText : romanText).split('\n').filter((l) => l.trim().length > 0),
     [scriptMode, devanagariText, romanText]
   );
 
-  const canStart = echoCancel || headphonesOk;
+  useEffect(() => {
+    if (!showYoutube || videoState !== 'loading') return;
+    const wait = setTimeout(() => setVideoState('failed'), 15000);
+    return () => clearTimeout(wait);
+  }, [showYoutube, videoState]);
+
+  const canStart = (!showYoutube || videoState === 'ready') && !starting && !backingFailed && !(canMix && musicVolume === 0);
 
   /* ---------------- Persisted sync offset ---------------- */
 
@@ -306,7 +329,9 @@ export default function StudioClientView({ song }) {
   }, [engine, stopMeter]);
 
   const acquireMic = useCallback(async () => {
-    await prepareAudio();
+    if (!await prepareAudio() && backingElRef.current?.getAttribute('src')) {
+      throw new Error('Cannot mix this track. Choose another source.');
+    }
     await engine.startMic({ echoCancellation: echoCancel });
     startMeter();
   }, [engine, prepareAudio, startMeter, echoCancel]);
@@ -343,18 +368,24 @@ export default function StudioClientView({ song }) {
   useEffect(() => {
     const active = recordingState === 'recording' || (recordingState === 'idle' && isBackingPlaying);
     if (!active || lyricsLines.length === 0) return undefined;
-    let raf;
     const tick = () => {
-      const a = backingElRef.current;
-      const idx = canMix && a
-        ? lineIndexForTime(a.currentTime, a.duration, lyricsLines.length, lineTimes)
-        : lineIndexForTime((Date.now() - startedAtRef.current) / 1000, 0, lyricsLines.length, null);
-      setLineIdx((p) => (p === idx ? p : idx));
-      raf = requestAnimationFrame(tick);
+      const audio = backingElRef.current;
+      const video = showYoutube && playerTargetRef.current;
+      let time = (Date.now() - startedAtRef.current) / 1000;
+      let duration = 0;
+      if (canMix && audio) {
+        time = audio.currentTime;
+        duration = audio.duration;
+      } else if (video) {
+        time = video.getCurrentTime();
+        duration = video.getDuration();
+      }
+      setLineIdx(lineIndexForTime(time, duration, lyricsLines.length, lineTimes));
     };
     tick();
-    return () => cancelAnimationFrame(raf);
-  }, [recordingState, isBackingPlaying, canMix, lyricsLines.length, lineTimes]);
+    const timer = setInterval(tick, 150);
+    return () => clearInterval(timer);
+  }, [recordingState, isBackingPlaying, canMix, showYoutube, lyricsLines.length, lineTimes]);
 
   // Scroll inside the teleprompter only, never the whole page.
   useEffect(() => {
@@ -414,7 +445,7 @@ export default function StudioClientView({ song }) {
       return;
     }
     try {
-      await prepareAudio(); // route through Web Audio so volume matches the take
+      if (!await prepareAudio()) throw new Error("Audio unavailable");
       await a.play();
     } catch {
       setErrorMsg('The backing track could not be played. Check your connection and try again.');
@@ -436,20 +467,17 @@ export default function StudioClientView({ song }) {
 
   const playReferenceVideo = () => {
     const yt = playerTargetRef.current;
-    if (!yt) return;
-    try {
-      yt.unMute();
-      yt.setVolume(musicVolume);
-      yt.seekTo(0, true);
-      yt.playVideo();
-    } catch (e) {
-      console.warn('YouTube playback error:', e);
-    }
+    if (!yt) throw new Error('Video unavailable');
+    yt.unMute();
+    yt.setVolume(musicVolume);
+    yt.seekTo(0, true);
+    yt.playVideo();
   };
 
   const beginTake = async () => {
     try {
       const mixed = canMixRef.current;
+      if (backingUrl && !mixed) throw new Error('Track unavailable');
       discardRef.current = false;
       clippedTakeRef.current = false;
 
@@ -467,7 +495,7 @@ export default function StudioClientView({ song }) {
         const a = backingElRef.current;
         a.currentTime = 0;
         await a.play();
-      } else {
+      } else if (showYoutube) {
         playReferenceVideo();
       }
 
@@ -506,22 +534,25 @@ export default function StudioClientView({ song }) {
 
   const startRecordingSequence = async () => {
     setErrorMsg('');
-    if (!canStart) {
-      setErrorMsg('Confirm you are wearing headphones, or turn on echo cancellation, before recording.');
-      return;
-    }
+    if (!canStart) return;
+    setStarting(true);
+    pauseBacking();
     try {
       await acquireMic();
+      const a = backingElRef.current;
+      if (backingUrl && a) {
+        a.currentTime = 0;
+        await a.play();
+        a.pause();
+        a.currentTime = 0;
+      }
     } catch (err) {
+      releaseMic();
+      setIsMicTesting(false);
       setErrorMsg(describeMicError(err));
       return;
-    }
-
-    // Safari only lets media start from a user gesture, and the real start happens
-    // after the countdown. Touching play/pause now "unlocks" the element.
-    const a = backingElRef.current;
-    if (canMixRef.current && a) {
-      try { await a.play(); a.pause(); a.currentTime = 0; } catch { /* handled again at start */ }
+    } finally {
+      setStarting(false);
     }
 
     setIsMicTesting(false);
@@ -790,7 +821,6 @@ export default function StudioClientView({ song }) {
       {/* Persistent backing element: must stay mounted on every screen, because
           a MediaElementSource is bound to one element for good. crossOrigin is
           required, otherwise Web Audio receives silence from a cross-origin file. */}
-      {backingUrl && (
         <audio
           ref={backingElRef}
           src={backingUrl}
@@ -799,17 +829,25 @@ export default function StudioClientView({ song }) {
           onPlay={() => setIsBackingPlaying(true)}
           onPause={() => setIsBackingPlaying(false)}
           onEnded={handleBackingEnded}
-          onError={() => setBackingFailed(true)}
+          onError={() => {
+            if (!backingUrl) return;
+            canMixRef.current = false;
+            setBackingFailed(true);
+            const message = 'Track unavailable. Choose another backing track or voice only.';
+            if (recordingStateRef.current === 'recording') abortTake(message);
+            else {
+              if (countdownRef.current) cancelCountdown();
+              setErrorMsg(message);
+            }
+          }}
           style={{ display: 'none' }}
         />
-      )}
-
       <div>
         <Link
           href={`/songs/${song.slug}`}
           style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontSize: '0.88rem', color: 'var(--text-secondary)', textDecoration: 'none' }}
         >
-          <ArrowLeft size={16} /> <span>पाछू जाउ / Back to {title}</span>
+          <ArrowLeft size={16} /> <span>{t('गीत पर वापस', 'Back to song', 'गीत पर वापस')}</span>
         </Link>
       </div>
 
@@ -821,15 +859,15 @@ export default function StudioClientView({ song }) {
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '16px', marginBottom: '24px' }}>
             <div>
               <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
-                <span className="gold-badge">🎙️ STARMAKER KARAOKE BOOTH</span>
+                <span className="gold-badge"><Mic size={14} /> MITHILA STUDIO</span>
                 <span className="vermilion-badge">{song.category}</span>
                 {canMix ? (
                   <span style={badge('rgba(16, 185, 129, 0.2)', '#6EE7B7', 'rgba(16, 185, 129, 0.4)')}>
-                    🎚️ Mixed recording: voice + backing
+                    Voice + music
                   </span>
                 ) : (
                   <span style={badge('rgba(251, 191, 36, 0.15)', '#FDE047', 'rgba(251, 191, 36, 0.4)')}>
-                    🎤 Voice-only recording
+                    {backingFailed ? 'Track unavailable' : showYoutube ? 'YouTube + Microphone' : 'Voice Only'}
                   </span>
                 )}
               </div>
@@ -864,56 +902,45 @@ export default function StudioClientView({ song }) {
             </div>
           )}
 
-          {/* Headphones requirement */}
-          {!canMix && recordingState === 'idle' && (
-            <div style={{
-              marginBottom: '18px', padding: '14px 16px', borderRadius: '14px', fontSize: '0.9rem',
-              background: 'rgba(239, 68, 68, 0.15)',
-              border: '1px solid rgba(239, 68, 68, 0.5)',
-              color: '#F8FAFC',
-              fontWeight: 500,
-            }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#fca5a5', marginBottom: '8px', fontWeight: 700 }}>
-                <AlertCircle size={18} />
-                Voice-Only Mode
-              </div>
-              You are singing along to a YouTube video. Browser security prevents us from recording YouTube audio.
-              <strong> Your final recording will ONLY contain your voice.</strong>
-            </div>
-          )}
-
           {recordingState === 'idle' && (
-            <div style={{
-              marginBottom: '18px', padding: '14px 16px', borderRadius: '14px', fontSize: '0.84rem',
-              background: echoCancel || headphonesOk ? 'rgba(16, 185, 129, 0.08)' : 'rgba(255, 140, 0, 0.12)',
-              border: `1px solid ${echoCancel || headphonesOk ? 'rgba(16, 185, 129, 0.35)' : 'rgba(255, 140, 0, 0.5)'}`,
-              color: 'var(--text-secondary)',
-            }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 700, color: '#F8FAFC', marginBottom: '6px' }}>
-                <Headphones size={16} color="var(--neon-saffron)" />
-                Headphones are required
+            <fieldset className="setup" disabled={starting}>
+              <div className="record-modes" role="group" aria-label="Recording mode">
+                {[
+                  youtubeId && ['reference', 'YouTube + Microphone', 'Sing along to the video'],
+                  ['solo', 'Voice Only', 'Record without playback'],
+                  hosted && ['hosted', 'Voice + Music', 'Mix the song instrumental'],
+                  local && ['file', 'Voice + File', local.name],
+                ].filter(Boolean).map(([id, name, hint]) => (
+                  <button key={id} type="button" aria-pressed={source === id} onClick={() => changeSource(id)}>
+                    <strong>{name}</strong><small>{hint}</small>
+                  </button>
+                ))}
               </div>
-              <p style={{ margin: '0 0 10px', lineHeight: 1.5 }}>
-                {canMix
-                  ? 'Your voice is recorded raw (no browser noise filtering) and blended with the backing track. Without headphones the music leaks into your mic and the recording will echo.'
-                  : backingFailed && backingUrl
-                    ? 'The hosted backing track could not be loaded for mixing (network or CORS), so this take will contain your voice only. Headphones keep the music out of your mic.'
-                    : showYoutube
-                      ? 'YouTube audio cannot be captured by the browser, so this take will contain your voice only. Headphones keep the music out of your mic.'
-                      : 'This song has no backing track, so this take will contain your voice only.'}
+              <label className="pick"><UploadCloud size={17}/> Add audio file
+                <input type="file" accept="audio/*" onChange={e => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  e.target.value = '';
+                  setLocal({url: URL.createObjectURL(file), name: file.name});
+                  changeSource('file');
+                }}/>
+              </label>
+              <label><span><Headphones size={15}/> Listening on</span>
+                <select value={echoCancel ? 'speaker' : 'phones'} onChange={e => toggleEchoCancel(e.target.value === 'speaker')}>
+                  <option value="speaker">Speakers · echo control</option>
+                  <option value="phones">Headphones · best quality</option>
+                </select>
+              </label>
+              <p role="status">{canMix
+                ? 'Your voice and this track will be mixed directly, even with speaker echo control. Preview below before recording.'
+                : backingFailed ? 'The selected track is unavailable. Add another instrumental or switch to voice only.'
+                : showYoutube ? (echoCancel
+                  ? 'YouTube plays while you sing. The mic records the room. Speaker echo control reduces music picked up by the mic.'
+                  : 'YouTube plays in your headphones. The mic records what it hears, including any sound leaking from speakers.')
+                : 'Video playback is off. Your mic records the room.'}
+                {showYoutube && ' The video audio is not mixed directly. Add an audio file to mix music directly.'}
               </p>
-              <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: echoCancel ? 'not-allowed' : 'pointer', opacity: echoCancel ? 0.5 : 1, marginBottom: '6px' }}>
-                <input type="checkbox" checked={headphonesOk} disabled={echoCancel} onChange={(e) => setHeadphonesOk(e.target.checked)} />
-                <span style={{ color: '#F8FAFC' }}>I am wearing headphones</span>
-              </label>
-              <label style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', cursor: 'pointer' }}>
-                <input type="checkbox" checked={echoCancel} onChange={(e) => toggleEchoCancel(e.target.checked)} style={{ marginTop: '3px' }} />
-                <span>
-                  <span style={{ color: '#F8FAFC' }}>No headphones: turn on echo cancellation.</span>{' '}
-                  The browser will filter the music out of your mic, but it also thins and ducks your voice, so audio quality drops.
-                </span>
-              </label>
-            </div>
+            </fieldset>
           )}
 
           {/* Countdown */}
@@ -932,9 +959,9 @@ export default function StudioClientView({ song }) {
           )}
 
           {/* ============ BOOTH: idle + recording ============ */}
-          <div style={{
+          <div className="booth-grid" style={{
             display: boothVisible ? 'grid' : 'none',
-            gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))',
+
             gap: '24px',
             alignItems: 'start',
           }}>
@@ -942,7 +969,7 @@ export default function StudioClientView({ song }) {
             <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                 <span style={{ fontSize: '0.82rem', fontWeight: 700, color: 'var(--text-secondary)' }}>
-                  {t('📜 Live Teleprompter (लाइव बोल)', '📜 Live Teleprompter', '📜 सजीव बोल')}
+                  {t('लाइव बोल', 'Live lyrics', '📜 सजीव बोल')}
                 </span>
                 <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
                   Line {lineIdx + 1} of {lyricsLines.length}
@@ -970,9 +997,9 @@ export default function StudioClientView({ song }) {
                 }}>
                   <Disc size={40} color="var(--neon-saffron)" style={{ flexShrink: 0 }} />
                   <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontSize: '0.88rem', fontWeight: 700, color: '#F8FAFC' }}>Backing track</div>
+                    <div style={{ fontSize: '0.88rem', fontWeight: 700, color: '#F8FAFC' }}>{source === 'file' ? local.name : 'Song instrumental'}</div>
                     <div style={{ fontSize: '0.74rem', color: 'var(--text-secondary)' }}>
-                      {isRecording ? 'Playing live into your recording' : 'Preview it, or tap a lyric line to jump'}
+                      {isRecording ? 'Playing live into your recording' : 'Preview or tap a lyric to seek'}
                     </div>
                   </div>
                   {recordingState === 'idle' && (
@@ -994,7 +1021,14 @@ export default function StudioClientView({ song }) {
                   <YouTube
                     videoId={youtubeId}
                     opts={{ width: '100%', height: '100%', playerVars: { controls: 1, modestbranding: 1, fs: 1, rel: 0, enablejsapi: 1 } }}
+                    onError={() => {
+                      setVideoState('failed');
+                      if (countdownRef.current) cancelCountdown();
+                      setErrorMsg('YouTube could not play this video. You can still record with Voice Only.');
+                    }}
+                    onStateChange={e => setVideoPlaying(e.data === 1)}
                     onReady={(e) => {
+                      setVideoState('ready');
                       playerTargetRef.current = e.target;
                       e.target.setVolume(musicVolume);
                     }}
@@ -1020,10 +1054,11 @@ export default function StudioClientView({ song }) {
             }}>
               {recordingState === 'idle' && (
                 <div style={{ textAlign: 'center', width: '100%' }}>
+                  {errorMsg && <p className="booth-inline-error">{errorMsg}</p>}
                   <button
                     onClick={startRecordingSequence}
                     aria-label="Start recording"
-                    aria-disabled={!canStart}
+                    disabled={!canStart}
                     style={{
                       width: '94px', height: '94px', borderRadius: '50%', color: '#fff', border: 'none',
                       cursor: canStart ? 'pointer' : 'not-allowed', opacity: canStart ? 1 : 0.45,
@@ -1038,16 +1073,14 @@ export default function StudioClientView({ song }) {
                     <Mic size={42} />
                   </button>
                   <h3 style={{ fontSize: '1.25rem', color: '#F8FAFC', marginBottom: '6px' }}>
-                    {t('गायन शुरू करू (Start Recording)', 'Start Recording', 'गायन शुरू करू')}
+                    {canMix ? t('स्वर आ संगीत रिकॉर्ड करू', 'Record voice + music', 'आवाज़ और संगीत रिकॉर्ड करें') : showYoutube ? t('वीडियो संग गाउ', 'Sing with YouTube', 'वीडियो के साथ गाएँ') : t('केवल स्वर रिकॉर्ड करू', 'Record voice only', 'केवल आवाज़ रिकॉर्ड करें')}
                   </h3>
                   <p style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', maxWidth: '280px', margin: '0 auto 16px' }}>
-                    {canStart
-                      ? t('माइक ऑन करू, संगीत स्वतः आरंभ होयत आ अहाँक गायन रिकॉर्ड होयत।', 'Turn on your mic; backing track will start and record your voice.', 'माइक ऑन करू, संगीत स्वतः आरंभ होयत आ अहाँक गायन रिकॉर्ड होयत।')
-                      : t('रिकॉर्डिंग शुरू करबा लेल पहिने हेडफ़ोन निश्चित करू।', 'Confirm headphones (or turn on echo cancellation) above to unlock recording.', 'प्रस्तुति शुरू करबा लेल पहिने हेडफ़ोन निश्चित करू।')}
+                    {showYoutube && videoState !== 'ready' ? (videoState === 'failed' ? 'Video unavailable. Select Voice Only above.' : 'Loading YouTube…') : starting ? 'Preparing microphone…' : backingFailed ? 'Choose another track above.' : canMix && musicVolume === 0 ? 'Raise the music volume to include the track.' : 'Allow microphone access, then sing after the 3-second countdown.'}
                   </p>
 
                   <button
-                    onClick={toggleMicTest}
+                    disabled={starting} onClick={toggleMicTest}
                     style={{
                       display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '8px 16px', borderRadius: '9999px',
                       background: isMicTesting ? 'rgba(16, 185, 129, 0.2)' : 'rgba(255, 255, 255, 0.06)',
@@ -1082,13 +1115,16 @@ export default function StudioClientView({ song }) {
                     color: '#FF2E63', fontSize: '0.82rem', fontWeight: 700, marginBottom: '16px',
                   }}>
                     <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: '#FF2E63', animation: 'pulse 1s infinite' }} />
-                    ON AIR • RECORDING LIVE
+                    RECORDING
                   </div>
 
                   <div style={{ fontSize: '3rem', fontWeight: 800, color: '#F8FAFC', fontFamily: 'monospace', marginBottom: '16px' }}>
                     {formatTime(recordingTime)}
                   </div>
 
+                  {showYoutube && !videoPlaying && recordingTime >= 3 && (
+                    <p role="status">The mic is recording. Press play on the YouTube video to hear it.</p>
+                  )}
                   <canvas ref={canvasRef} className="studio-meter-canvas" width={320} height={90} style={{ marginBottom: '12px' }} />
 
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', marginBottom: '8px' }}>
@@ -1157,7 +1193,7 @@ export default function StudioClientView({ song }) {
               {/* Live sliders: adjustable while recording */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
                 <MixSlider label="Vocal Volume" value={vocalVolume} onChange={(v) => { setVocalVolume(v); setSelectedFx(''); }} max={150} />
-                <MixSlider label="Music Volume" value={musicVolume} onChange={setMusicVolume} />
+                {(canMix || showYoutube) && <MixSlider label={canMix ? "Music in recording" : "YouTube preview only"} value={musicVolume} onChange={setMusicVolume} />}
                 <MixSlider label="Reverb" value={reverbLevel} onChange={(v) => { setReverbLevel(v); setSelectedFx(''); }} />
                 <MixSlider label="Mic Input Trim" value={inputTrim} onChange={setInputTrim} min={25} max={200} />
               </div>
@@ -1214,7 +1250,7 @@ export default function StudioClientView({ song }) {
                 <span style={takeMixed
                   ? badge('rgba(16, 185, 129, 0.2)', '#6EE7B7', 'rgba(16, 185, 129, 0.4)')
                   : badge('rgba(251, 191, 36, 0.15)', '#FDE047', 'rgba(251, 191, 36, 0.4)')}>
-                  {takeMixed ? t('वोकल + संगीत मिश्रित (Mixed)', 'Voice + Backing (Mixed)', 'स्वर + संगीत मिश्रित') : t('मात्र वोकल (Voice only)', 'Voice only', 'मात्र स्वर')}
+                  {takeMixed ? t('वोकल + संगीत मिश्रित (Mixed)', 'Voice + Backing (Mixed)', 'स्वर + संगीत मिश्रित') : showYoutube ? 'Microphone take · YouTube session' : t('मात्र वोकल (Voice only)', 'Voice only', 'मात्र स्वर')}
                 </span>
               </div>
 
@@ -1390,13 +1426,6 @@ export default function StudioClientView({ song }) {
         </div>
       </div>
 
-      <LyricsTheatre
-        lyrics={song.lyrics}
-        canonicalTitle={song.title?.canonical}
-        writer={song.credits?.writer}
-        traditionalRaga={song.traditional_raga}
-        song={song}
-      />
     </div>
   );
 }

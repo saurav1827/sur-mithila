@@ -1,5 +1,11 @@
+import '@fontsource-variable/inter/wght.css';
+import '@fontsource/hind/devanagari-400.css';
+import '@fontsource/hind/devanagari-500.css';
+import '@fontsource/hind/devanagari-600.css';
+import '@fontsource/hind/devanagari-700.css';
 import './globals.css';
 import './gloabal.feed.css';
+import './explore.css';
 import { ClerkProvider } from '@clerk/nextjs';
 import { LanguageProvider } from '../context/LanguageContext';
 import { AuthProvider } from '../context/AuthContext';
@@ -58,8 +64,7 @@ export default function RootLayout({ children }) {
     <ClerkProvider appearance={clerkAppearance} afterSignOutUrl="/">
       <html lang="mai">
         <head>
-          <link rel="preconnect" href="https://fonts.googleapis.com" />
-          <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
+          <link rel="preconnect" href="https://img.youtube.com" />
           <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
           <meta name="mobile-web-app-capable" content="yes" />
         </head>

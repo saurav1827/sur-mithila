@@ -13,7 +13,7 @@ export async function POST(request) {
     }
 
     const data = await request.json().catch(() => ({}));
-    if (!data.text || !data.songId || typeof data.text !== 'string' || data.text.trim().length === 0) {
+    if (typeof data.songId !== 'string' || !data.text || !data.songId || typeof data.text !== 'string' || data.text.trim().length === 0) {
       return NextResponse.json({ success: false, error: 'Missing required fields' }, { status: 400 });
     }
 
@@ -37,52 +37,19 @@ export async function POST(request) {
       return NextResponse.json({ success: false, error: 'Database unavailable' }, { status: 503 });
     }
 
-    // 1. Resolve authentic user profile
-    let me = await db.collection('users').findOne({ id: userId });
-    let authorName = (data.authorName && data.authorName !== 'Community Member' && data.authorName !== 'Member')
-      ? data.authorName
-      : me?.name;
-    let authorAvatar = data.authorAvatar || me?.avatar;
-
-    if (!authorName || authorName === 'Community Member') {
-      const clerkUser = await currentUser();
-      authorName =
-        clerkUser?.fullName ||
-        clerkUser?.username ||
-        clerkUser?.emailAddresses?.[0]?.emailAddress?.split('@')[0] ||
-        data.authorName ||
-        'Member';
-      authorAvatar = clerkUser?.imageUrl || authorAvatar || null;
-
-      // Seed/update user into MongoDB
-      await db.collection('users').updateOne(
-        { id: userId },
-        {
-          $set: {
-            name: authorName,
-            avatar: authorAvatar,
-            email: clerkUser?.emailAddresses?.[0]?.emailAddress || '',
-            role: clerkUser?.publicMetadata?.role || 'user',
-            updated_at: new Date().toISOString(),
-          },
-          $setOnInsert: {
-            id: userId,
-            bio: '',
-            location: '',
-            joined_at: new Date().toISOString(),
-          },
-        },
-        { upsert: true }
-      );
+    const parentId = data.parentId ? String(data.parentId) : null;
+    if (parentId && (!ObjectId.isValid(parentId) || !await db.collection('comments').findOne({
+      _id: new ObjectId(parentId), songId: data.songId, parentId: null, status: 'published'
+    }, { projection: { _id: 1 } }))) {
+      return NextResponse.json({ error: 'This discussion is no longer available.' }, { status: 404 });
     }
 
-    // Retroactively update past comments for this user so they never show "Community Member"
-    await db.collection('comments').updateMany(
-      { userId, $or: [{ authorName: 'Community Member' }, { authorAvatar: null }] },
-      { $set: { authorName, authorAvatar } }
-    );
-
-    const parentId = data.parentId ? String(data.parentId) : null;
+    const profile = await db.collection('users').findOne({ id: userId });
+    const clerkUser = !profile?.name || profile.name === 'Community Member' ? await currentUser() : null;
+    const authorName = clerkUser?.fullName || clerkUser?.username || profile?.name || 'Member';
+    const authorAvatar = profile?.avatar || clerkUser?.imageUrl || null;
+    const song = await db.collection('songs').findOne({ id: data.songId }, { projection: { slug: 1 } });
+    const targetUrl = '/songs/' + encodeURIComponent(song?.slug || data.songId) + '#discussion';
 
     const comment = {
       songId: data.songId,
@@ -113,13 +80,13 @@ export async function POST(request) {
           createNotification({
             recipientId: parentDoc.userId,
             actorId: userId,
-            actorName,
-            actorAvatar,
+            actorName: authorName,
+            actorAvatar: authorAvatar,
             type: 'comment_reply',
             resourceId: data.songId,
             resourceTitle: 'गीतक टिप्पणी',
             textPreview: data.text,
-            targetUrl: `/songs/${data.songId}`
+            targetUrl
           }).catch(console.error);
         }
       } catch (err) {
@@ -131,11 +98,11 @@ export async function POST(request) {
     dispatchMentions({
       text: data.text,
       actorId: userId,
-      actorName,
-      actorAvatar,
+      actorName: authorName,
+      actorAvatar: authorAvatar,
       resourceId: data.songId,
       resourceTitle: 'गीत चर्चा',
-      targetUrl: `/songs/${data.songId}`
+      targetUrl
     }).catch(console.error);
 
     return NextResponse.json({
@@ -162,54 +129,24 @@ export async function GET(request) {
     const db = await getDatabase();
     if (!db) return NextResponse.json({ success: false, error: 'DB down' }, { status: 503 });
 
-    // Auto-heal current user comments if they were saved with "Community Member"
-    if (currentUserId) {
-      let me = await db.collection('users').findOne({ id: currentUserId });
-      let realName = me?.name;
-      let realAvatar = me?.avatar;
+    const page = Math.max(0, Math.min(10000, parseInt(searchParams.get('page'), 10) || 0));
+    const size = 20;
+    const filter = { songId, status: 'published' };
+    const collection = db.collection('comments');
+    const sort = searchParams.get('sort') === 'newest'
+      ? { createdAt: -1, _id: -1 } : { likes: -1, createdAt: -1, _id: -1 };
+    // Page whole conversations so an older parent is never dropped from a reply.
+    const [parents, total] = await Promise.all([
+      collection.find({ ...filter, parentId: null }).sort(sort).skip(page * size).limit(size + 1).toArray(),
+      collection.countDocuments(filter),
+    ]);
+    const hasMore = parents.length > size;
+    const roots = parents.slice(0, size);
+    const replies = roots.length ? await collection.find({
+      ...filter, parentId: { $in: roots.map(c => c._id.toString()) }
+    }).sort({ createdAt: 1, _id: 1 }).toArray() : [];
+    const rawComments = [...roots, ...replies];
 
-      if (!realName || realName === 'Community Member') {
-        try {
-          const clerkUser = await currentUser();
-          if (clerkUser) {
-            realName =
-              clerkUser.fullName ||
-              clerkUser.username ||
-              clerkUser.emailAddresses?.[0]?.emailAddress?.split('@')[0] ||
-              'Member';
-            realAvatar = clerkUser.imageUrl || null;
-
-            await db.collection('users').updateOne(
-              { id: currentUserId },
-              {
-                $set: {
-                  id: currentUserId,
-                  name: realName,
-                  avatar: realAvatar,
-                  email: clerkUser.emailAddresses?.[0]?.emailAddress || '',
-                },
-              },
-              { upsert: true }
-            );
-          }
-        } catch { }
-      }
-
-      if (realName && realName !== 'Community Member') {
-        await db.collection('comments').updateMany(
-          { userId: currentUserId, $or: [{ authorName: 'Community Member' }, { authorAvatar: null }] },
-          { $set: { authorName: realName, authorAvatar: realAvatar } }
-        );
-      }
-    }
-
-    const rawComments = await db.collection('comments')
-      .find({ songId, status: 'published' })
-      .sort({ createdAt: -1 })
-      .limit(200)
-      .toArray();
-
-    // Enrich missing user profiles for any comments
     const userIds = [...new Set(rawComments.map((c) => c.userId).filter((id) => id && !id.startsWith('anon')))];
     const users = userIds.length
       ? await db.collection('users').find({ id: { $in: userIds } }).project({ id: 1, name: 1, avatar: 1 }).toArray()
@@ -240,7 +177,7 @@ export async function GET(request) {
       };
     });
 
-    return NextResponse.json({ comments });
+    return NextResponse.json({ comments, total, hasMore });
   } catch (error) {
     return NextResponse.json({ success: false, error: 'Server error' }, { status: 500 });
   }
@@ -261,39 +198,23 @@ export async function PATCH(request) {
     const db = await getDatabase();
     if (!db) return NextResponse.json({ success: false, error: 'Database unavailable' }, { status: 503 });
 
-    const objId = new ObjectId(commentId);
-    const existing = await db.collection('comments').findOne({ _id: objId });
-    if (!existing) {
-      return NextResponse.json({ success: false, error: 'Comment not found' }, { status: 404 });
+    if (!['like', 'unlike', 'toggle'].includes(action)) {
+      return NextResponse.json({ error: 'Invalid action' }, { status: 400 });
     }
-
-    const likedBy = Array.isArray(existing.likedBy) ? existing.likedBy : [];
-    const hasLiked = likedBy.includes(userId);
-
-    let updateQuery;
-    let nextLikes = typeof existing.likes === 'number' ? existing.likes : likedBy.length;
-
-    if (action === 'unlike' || (action === 'toggle' && hasLiked)) {
-      nextLikes = Math.max(0, nextLikes - 1);
-      updateQuery = {
-        $pull: { likedBy: userId },
-        $set: { likes: nextLikes }
-      };
-    } else {
-      nextLikes = nextLikes + 1;
-      updateQuery = {
-        $addToSet: { likedBy: userId },
-        $set: { likes: nextLikes }
-      };
-    }
-
-    await db.collection('comments').updateOne({ _id: objId }, updateQuery);
-
-    return NextResponse.json({
-      success: true,
-      likes: nextLikes,
-      isLiked: !(action === 'unlike' || (action === 'toggle' && hasLiked))
-    });
+    const voters = { $ifNull: ['$likedBy', []] };
+    const remove = action === 'toggle' ? { $in: [userId, voters] } : action === 'unlike';
+    const updated = await db.collection('comments').findOneAndUpdate(
+      { _id: new ObjectId(commentId), status: 'published' },
+      [
+        { $set: { likedBy: { $cond: [remove,
+          { $setDifference: [voters, [userId]] }, { $setUnion: [voters, [userId]] }
+        ] } } },
+        { $set: { likes: { $size: '$likedBy' } } },
+      ],
+      { returnDocument: 'after', projection: { likes: 1, likedBy: 1 } }
+    );
+    if (!updated) return NextResponse.json({ error: 'Comment not found' }, { status: 404 });
+    return NextResponse.json({ success: true, likes: updated.likes, isLiked: updated.likedBy.includes(userId) });
   } catch (error) {
     console.error('[Comments PATCH Like Error]:', error);
     return NextResponse.json({ success: false, error: 'Failed to update like' }, { status: 500 });

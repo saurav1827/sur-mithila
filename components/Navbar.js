@@ -2,6 +2,7 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
+import Form from 'next/form';
 import { usePathname } from 'next/navigation';
 import { Music, Search, Disc, Shield, Radio, Sparkles, User, Settings, LogOut, LogIn, Clock, Menu, X, Mic, Bookmark, Globe, Check } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
@@ -673,6 +674,13 @@ export default function Navbar() {
           </span>
         </Link>
 
+        <Form action="/search" role="search" className="nav-find">
+          <button aria-label={t('गीत खोजू','Search songs')}><Search size={18}/></button>
+          <input type="search" name="q" placeholder={t('गीत वा गायक खोजू','Search songs or artists')} aria-label={t('खोजू','Search')} />
+        </Form>
+        <Link href="/community" className="mobile-community" aria-label={t('समुदाय', 'Community')}><Radio size={19}/></Link>
+        <Link className="short-search" href="/search" aria-label={t('खोजू','Search')}><Search size={20}/></Link>
+
         {/* Desktop Navigation Links */}
         <nav style={{ display: 'none', alignItems: 'center', gap: '8px' }} className="desktop-nav" suppressHydrationWarning>
           {navLinks.map((link) => {
@@ -708,39 +716,6 @@ export default function Navbar() {
         </div>
       </div>
 
-      {/* Secondary Search / Community Bar */}
-      <div className="navbar-subbar" style={{
-        maxWidth: '1380px', margin: '0 auto', padding: '0 24px 10px 24px',
-        display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', background: 'transparent'
-      }}>
-        <Link
-          href="/community"
-          className={`nav-community-pill ${pathname.startsWith('/community') ? 'is-active' : ''}`}
-          title="मिथिला चौपाल - अपन स्वर रिकॉर्ड करू आ साझा करू (Maithili Community & Vocal Studio)"
-        >
-          <span className="nav-community-live-indicator">
-            <span className="nav-community-pulse" />
-            <span className="nav-community-dot" />
-          </span>
-          <Radio size={14} className="nav-community-icon" />
-          <span className="nav-community-label">{t('समुदाय (गाउ)', 'Community', 'मिथिला चौपाल')}</span>
-        </Link>
-
-        {!pathname.startsWith('/search') && (
-          <Link
-            href="/search"
-            style={{
-              display: 'flex', alignItems: 'center', gap: '8px', padding: '6px 14px', borderRadius: '9999px',
-              background: 'rgba(255, 255, 255, 0.04)', border: '1px solid rgba(255, 255, 255, 0.08)',
-              color: 'var(--text-muted)', fontSize: '0.8rem', width: '100%', maxWidth: '240px', transition: 'all 0.2s ease',
-              textDecoration: 'none'
-            }}
-          >
-            <Search size={14} color="var(--accent-gold)" />
-            <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{t('गीत खोजू...', 'Search songs...', 'गीत खोजू...')}</span>
-          </Link>
-        )}
-      </div>
     </header>
   );
 }

@@ -58,7 +58,7 @@ export default function HomeFeed({ initialRows, initialCursor, category }) {
     useEffect(() => {
         const el = sentinel.current;
         if (!el || cursor == null || status === 'error') return;
-        const io = new IntersectionObserver(([e]) => e.isIntersecting && loadMore(), { rootMargin: '900px 0px' });
+        const io = new IntersectionObserver(([e]) => e.isIntersecting && loadMore(), { rootMargin: '280px 0px' });
         io.observe(el);
         return () => io.disconnect();
     }, [loadMore, cursor, status]);
@@ -69,12 +69,13 @@ export default function HomeFeed({ initialRows, initialCursor, category }) {
 
     return (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 36 }}>
+            {category === 'all' && rows[0] && <FeedRow row={rows[0]} /> }
             {category === 'all' && <AIFeedSection />}
 
-            {rows.map((row) =>
+            {rows.slice(category === 'all' ? 1 : 0).map((row) =>
                 row.kind === 'grid' ? (
                     <div className="feed-grid" key={row.key}>
-                        {row.songs.map((s) => <SongCard key={s.id} song={s} />)}
+                        {row.songs.map((s) => <SongCard key={s.id} song={s} queue={row.songs} />)}
                     </div>
                 ) : (
                     <FeedRow key={row.key} row={row} />

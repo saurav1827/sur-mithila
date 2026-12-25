@@ -1,44 +1,26 @@
 'use client';
 
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
+import { usePlayer } from '../context/PlayerContext';
+import { nextSuggestion } from '../lib/queue.mjs';
 
-const WatchContext = createContext();
+const WatchContext = createContext(null);
 
-export function WatchProvider({ children }) {
-  const [autoplay, setAutoplay] = useState(false);
-  const [nextSong, setNextSong] = useState(null);
+export function WatchProvider({ children, slug }) {
+  const { autoplay, setAutoplay, registerSuggestions, queuedNext, currentTrack, finishTrack } = usePlayer();
+  const [items, setItems] = useState([]);
   const router = useRouter();
+  const queued = currentTrack?.song?.slug === slug ? queuedNext : null;
+  const nextSong = queued || nextSuggestion(items, { slug });
 
-  // Persist autoplay preference
+  useEffect(() => registerSuggestions(slug, items), [slug, items, registerSuggestions]);
   useEffect(() => {
-    const saved = localStorage.getItem('sur-mithila-autoplay');
-    if (saved) setAutoplay(saved === 'true');
-  }, []);
-
-  const toggleAutoplay = (val) => {
-    setAutoplay(val);
-    localStorage.setItem('sur-mithila-autoplay', val);
-  };
-
-  // Pre-fetch the next song for instant loading if autoplay is on
-  useEffect(() => {
-    if (autoplay && nextSong?.slug) {
-      router.prefetch(`/songs/${nextSong.slug}`);
-    }
+    if (autoplay && nextSong?.slug) router.prefetch('/songs/' + nextSong.slug);
   }, [autoplay, nextSong, router]);
 
-  const playNext = () => {
-    if (nextSong?.slug) {
-      router.push(`/songs/${nextSong.slug}`);
-    }
-  };
-
-  return (
-    <WatchContext.Provider value={{ autoplay, setAutoplay: toggleAutoplay, nextSong, setNext: setNextSong, playNext }}>
-      {children}
-    </WatchContext.Provider>
-  );
+  return <WatchContext.Provider value={{ autoplay, setAutoplay, nextSong, queued, setItems,
+    endCover: () => finishTrack(null, slug) }}>{children}</WatchContext.Provider>;
 }
 
 export function useWatch() {

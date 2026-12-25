@@ -25,16 +25,6 @@ export default function SongDetailComments({ songId, songTitle, initialCover }) 
 
   const switchTab = (tab) => {
     setActiveTab(tab);
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('sur_mithila_mode_change', { detail: tab }));
-      const url = new URL(window.location.href);
-      if (tab === 'cover' && initialCover?.id) {
-        url.searchParams.set('cover', initialCover.id);
-      } else {
-        url.searchParams.delete('cover');
-      }
-      window.history.replaceState(null, '', url.toString());
-    }
   };
 
   if (!initialCover) {

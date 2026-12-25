@@ -2,9 +2,32 @@
 
 import React, { createContext, useContext, useState, useRef, useEffect, useCallback } from 'react';
 
+import { useRouter } from 'next/navigation';
+import { nextIndex, nextSuggestion } from '../lib/queue.mjs';
+
 const PlayerContext = createContext(null);
 
 export function PlayerProvider({ children }) {
+  const router = useRouter();
+  const [autoplay, updateAutoplay] = useState(true);
+  const suggestions = useRef(null);
+  const generation = useRef(0);
+  const ended = useRef(null);
+  const registerSuggestions = useCallback((slug, items) => {
+    const entry = { slug, items };
+    suggestions.current = entry;
+    return () => { if (suggestions.current === entry) suggestions.current = null; };
+  }, []);
+  useEffect(() => {
+    try { updateAutoplay(localStorage.getItem('sur-mithila-autoplay') !== 'false'); } catch {}
+  }, []);
+  const setAutoplay = value => {
+    updateAutoplay(value);
+    try { localStorage.setItem('sur-mithila-autoplay', String(value)); } catch {}
+  };
+
+  const savedHistory = useRef(null);
+  const lastSave = useRef(0);
   const [currentTrack, setCurrentTrack] = useState(null); // { song, recording, type }
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -117,7 +140,12 @@ export function PlayerProvider({ children }) {
               }
             }
 
+            if (player !== activePlayerRef.current) return;
             setCurrentTime(cur);
+            if (cur > 3 && Date.now() - lastSave.current > 4000 && currentTrack?.song?.id) {
+              lastSave.current = Date.now();
+              try { localStorage.setItem('song-position:' + currentTrack.song.id, String(Math.floor(cur))); } catch {}
+            }
 
             // REAL SITE PLAY TRACKING: Industry standard metric (>= 10s continuous playback)
             const activeSongSlug = currentTrack?.song?.slug;
@@ -166,6 +194,21 @@ export function PlayerProvider({ children }) {
     }
   }, [isPlaying]);
 
+  useEffect(() => {
+    if (!currentTrack || !isPlaying) return;
+    const timer = setTimeout(() => {
+      if (currentTrack.token !== generation.current) return;
+      const media = activePlayerRef.current;
+      try {
+        const state = media?.getPlayerState?.();
+        if (state === 1 || state === 3 || media?.paused === false) return;
+      } catch {}
+      setIsPlaying(false);
+      showPlayerToast('Playback has not started. Press Play to try again.');
+    }, 8500);
+    return () => clearTimeout(timer);
+  }, [currentTrack, isPlaying, showPlayerToast]);
+
   const unregisterPlayer = useCallback((playerInstance) => {
     if (activePlayerRef.current === playerInstance) {
       activePlayerRef.current = null;
@@ -173,9 +216,18 @@ export function PlayerProvider({ children }) {
   }, []);
 
   // Play a specific song and performance recording
-  const playTrack = (song, recording = null) => {
+  const playTrack = (song, recording = null, inQueue = false, resume = false) => {
     if (!song) return;
-    const selectedRec = recording || (song.recordings && song.recordings[0]) || {
+    const token = ++generation.current;
+    if (!inQueue) {
+      setPlaylistQueue([]);
+      setQueueIndex(-1);
+    }
+    activePlayerRef.current = null;
+    setDuration(0);
+    const original = song.recordings?.find(item => item.version?.type !== 'cover' &&
+      (item.youtube?.video_id || item.audio?.hosted_audio_url));
+    const selectedRec = recording || (song.youtube?.video_id || song.audio?.hosted_audio_url ? null : original) || {
       youtube: song.youtube,
       audio: song.audio,
       artist_name: song.credits?.singer,
@@ -187,6 +239,12 @@ export function PlayerProvider({ children }) {
       selectedRec.audio?.hosted_audio_url?.includes('sur_mithila_covers') ||
       song.audio?.hosted_audio_url?.includes('sur_mithila_covers');
 
+    if (!selectedRec.youtube?.video_id && !selectedRec.audio?.hosted_audio_url && !selectedRec.audio_url) {
+      showPlayerToast('No playable audio for this song. Check its streaming links.');
+      setCurrentTrack(null);
+      setIsPlaying(false);
+      return;
+    }
     // If it is a cover recording, verify real-time playback access
     if (isCover) {
       const coverId = song.id || '';
@@ -194,7 +252,7 @@ export function PlayerProvider({ children }) {
       fetch(`/api/recordings/access?id=${encodeURIComponent(coverId)}&url=${encodeURIComponent(audioUrl)}`)
         .then((res) => res.json())
         .then((data) => {
-          if (data && data.allowed === false) {
+          if (generation.current === token && data && data.allowed === false) {
             // Stop playback immediately and close player cleanly
             closePlayer();
 
@@ -229,14 +287,28 @@ export function PlayerProvider({ children }) {
     }
 
     setCurrentTrack({
-      song,
+      token, song,
       recording: selectedRec,
-      type: selectedRec.audio?.hosted_audio_url ? 'audio' : (selectedRec.youtube?.video_id ? 'youtube' : 'link_only')
+      type: selectedRec.audio?.hosted_audio_url || selectedRec.audio_url ? 'audio' : (selectedRec.youtube?.video_id ? 'youtube' : 'link_only')
     });
     setIsPlaying(true);
-    setCurrentTime(0);
+    let startAt = 0;
+    if (resume) {
+      try { startAt = Number(localStorage.getItem('song-position:' + song.id)) || 0; } catch {}
+    }
+    setCurrentTime(startAt);
 
-    // Save to recently played in localStorage & sync with server
+  };
+
+  // History is a record of confirmed playback, including after a blocked start is retried.
+  function confirmPlayback(media) {
+    if (!currentTrack || media !== activePlayerRef.current || generation.current !== currentTrack.token) return;
+    setIsPlaying(true);
+    ended.current = null;
+    if (savedHistory.current === currentTrack.token) return;
+    savedHistory.current = currentTrack.token;
+    const { song, recording: selectedRec } = currentTrack;
+    const isCover = song.is_cover || selectedRec.version?.type === 'cover';
     try {
       const historyRaw = localStorage.getItem('sur_mithila_history') || '[]';
       const history = JSON.parse(historyRaw);
@@ -326,22 +398,38 @@ export function PlayerProvider({ children }) {
     setPlaylistQueue(queue);
     setQueueIndex(startIndex);
     setIsShuffle(shuffle);
-    playTrack(startSong);
+    playTrack(startSong, null, true);
   }, []);
 
+  const nextPos = nextIndex(playlistQueue, queueIndex, isRepeat);
+  const queuedNext = playlistQueue[nextPos];
   const playNext = useCallback(() => {
-    if (!playlistQueue || playlistQueue.length === 0) return;
-    let nextIdx = queueIndex + 1;
-    if (nextIdx >= playlistQueue.length) {
-      if (isRepeat) {
-        nextIdx = 0;
-      } else {
-        return; // End of playlist queue
-      }
+    if (!queuedNext) return;
+    setQueueIndex(nextPos);
+    playTrack(queuedNext, null, true);
+  }, [queuedNext, nextPos]);
+
+  // Only the currently registered media element may complete this generation.
+  const finishTrack = (media, coverSlug) => {
+    if (!coverSlug) {
+      if (!currentTrack || generation.current !== currentTrack.token ||
+          media !== activePlayerRef.current || ended.current === currentTrack.token) return;
+      ended.current = currentTrack.token;
+      try { localStorage.removeItem('song-position:' + currentTrack.song.id); } catch {}
     }
-    setQueueIndex(nextIdx);
-    playTrack(playlistQueue[nextIdx]);
-  }, [playlistQueue, queueIndex, isRepeat]);
+    setIsPlaying(false);
+    if (!autoplay) return;
+    const slug = coverSlug || currentTrack.song.slug;
+    const detail = suggestions.current?.slug === slug ? suggestions.current : null;
+    const explicitQueue = !coverSlug && playlistQueue.length > 0;
+    const next = explicitQueue ? queuedNext : nextSuggestion(detail?.items || [], { slug });
+    if (!next) return;
+    if (explicitQueue) playNext();
+    else playTrack(next);
+    if (detail && next.slug && !next.is_cover && next.slug !== slug) {
+      router.replace('/songs/' + next.slug, { scroll: false });
+    }
+  };
 
   const playPrevious = useCallback(() => {
     if (currentTime > 3) {
@@ -354,7 +442,7 @@ export function PlayerProvider({ children }) {
       prevIdx = isRepeat ? playlistQueue.length - 1 : 0;
     }
     setQueueIndex(prevIdx);
-    playTrack(playlistQueue[prevIdx]);
+    playTrack(playlistQueue[prevIdx], null, true);
   }, [currentTime, playlistQueue, queueIndex, isRepeat]);
 
   const addToQueue = useCallback((song) => {
@@ -371,6 +459,11 @@ export function PlayerProvider({ children }) {
   }, []);
 
   const togglePlay = () => {
+    if (!isPlaying && currentTrack && !activePlayerRef.current) {
+      playTrack(currentTrack.song, currentTrack.recording, true);
+      return;
+    }
+    ended.current = null;
     setIsPlaying(prev => {
       const next = !prev;
       try {
@@ -390,6 +483,9 @@ export function PlayerProvider({ children }) {
   };
 
   const closePlayer = () => {
+    generation.current++;
+    setPlaylistQueue([]);
+    setQueueIndex(-1);
     setIsPlaying(false);
     setCurrentTrack(null);
     setCurrentTime(0);
@@ -538,6 +634,7 @@ export function PlayerProvider({ children }) {
         lyricsLoading,
         registerLyrics,
         // Spotify-Grade Queue & Playlist
+        autoplay, setAutoplay, registerSuggestions, queuedNext, finishTrack, confirmPlayback,
         playlistQueue,
         queueIndex,
         isShuffle,

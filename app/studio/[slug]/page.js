@@ -2,6 +2,9 @@ import React from 'react';
 import { notFound } from 'next/navigation';
 import { getSongBySlug } from '../../../lib/data-service';
 import StudioClientView from './StudioClientView';
+import { resolveInstrumental } from '../../../lib/instrumental.mjs';
+
+export const dynamic = 'force-dynamic';
 
 export const metadata = {
   title: 'गाउ-मिथिला स्टुडियो | Gaau-Mithila Studio',
@@ -16,7 +19,6 @@ export default async function StudioPage({ params }) {
     notFound();
   }
 
-  return (
-    <StudioClientView song={song} />
-  );
+  const instrumentalUrl = await resolveInstrumental(song);
+  return <StudioClientView key={song.slug} song={song} instrumentalUrl={instrumentalUrl} />;
 }

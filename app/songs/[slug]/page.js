@@ -1,7 +1,7 @@
 import React from 'react';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { getSongBySlug } from '../../../lib/data-service';
+import { getSongBySlug as lookupSong } from '../../../lib/data-service';
 import SongHeroVideo from '../../../components/SongHeroVideo';
 import LyricsTheatre from '../../../components/LyricsTheatre';
 import StreamingLinksBar from '../../../components/StreamingLinksBar';
@@ -11,11 +11,14 @@ import SuggestEditButton from '../../../components/SuggestEditButton';
 import SongDetailComments from '../../../components/SongDetailComments';
 import SongActionButtons from '../../../components/SongActionButtons';
 import { WatchProvider } from '../../../components/WatchProvider';
-import { CheckCircle, ShieldCheck, ArrowLeft, Mic } from 'lucide-react';
+import { CheckCircle, ShieldCheck, ArrowLeft } from 'lucide-react';
+import './song.css';
 import TranslatedText from '../../../components/TranslatedText';
 
 import { getDatabase } from '../../../lib/mongodb';
 import { ObjectId } from 'mongodb';
+
+const getSongBySlug = React.cache(lookupSong);
 
 export async function generateMetadata({ params }) {
   const { slug } = await params;
@@ -139,8 +142,8 @@ export default async function SongDetailPage({ params, searchParams }) {
   };
 
   return (
-    <WatchProvider>
-      <div className="watch-layout">
+    <WatchProvider key={slug} slug={slug}>
+      <div className="watch-layout song-page">
         
         {/* Schema.org Script */}
         <script
@@ -148,8 +151,9 @@ export default async function SongDetailPage({ params, searchParams }) {
           dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
         />
 
+        <section className="watch-primary">
         {/* Back Navigation Bar */}
-        <div style={{ marginBottom: '16px' }}>
+        <nav className="song-nav">
           <Link
             href="/"
             style={{
@@ -164,12 +168,13 @@ export default async function SongDetailPage({ params, searchParams }) {
           >
             <ArrowLeft size={16} />
             <span>
-              <TranslatedText maithili="पाछू जाउ (Back to Catalog)" english="Back to Catalog" maithiliPlus="पाछू जाउ" />
+              <TranslatedText maithili="गीत संग्रह" english="Back to Catalog" maithiliPlus="पाछू जाउ" />
             </span>
           </Link>
-        </div>
-
-        <section className="watch-primary">
+          <a href="#discussion"><TranslatedText maithili="टिप्पणी" english="Comments" /></a>
+          <a className="jump-queue" href="#up-next"><TranslatedText maithili="अगिला गीत" english="Up next" /></a>
+          <a href="#song-lyrics"><TranslatedText maithili="गीतक बोल ↓" english="Lyrics ↓" maithiliPlus="गीतक बोल ↓" /></a>
+        </nav>
           {/* 1. Ambient Hero Header (Spotify-Style) */}
           <div className="ambient-hero-container" style={{ padding: '32px' }}>
             <div className="ambient-glow-halo" />
@@ -228,45 +233,17 @@ export default async function SongDetailPage({ params, searchParams }) {
                   )}
                 </div>
 
-                {/* Spotify/StarMaker Action Buttons */}
+                <p className="artist-name">{singer}</p>
                 <SongActionButtons song={song} />
 
-                {/* Verified Credits Table */}
-                <div style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(2, 1fr)',
-                  gap: '12px',
-                  padding: '16px',
-                  borderRadius: '12px',
-                  background: 'rgba(8, 10, 16, 0.65)',
-                  border: '1px solid rgba(255, 255, 255, 0.06)',
-                  marginTop: '8px'
-                }}>
-                  <div>
-                    <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
-                      <TranslatedText maithili="गायक (Singer)" english="Singer" maithiliPlus="गायक" />
-                    </span>
-                    <p style={{ fontSize: '0.95rem', fontWeight: 600, color: '#F8FAFC' }}>{singer}</p>
-                  </div>
-                  <div>
-                    <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
-                      <TranslatedText maithili="रचयिता (Lyricist)" english="Lyricist" maithiliPlus="रचयिता" />
-                    </span>
-                    <p style={{ fontSize: '0.95rem', fontWeight: 600, color: '#F8FAFC' }}>{writer}</p>
-                  </div>
-                  <div>
-                    <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
-                      <TranslatedText maithili="संगीतकार (Composer)" english="Composer" maithiliPlus="संगीतकार" />
-                    </span>
-                    <p style={{ fontSize: '0.95rem', fontWeight: 600, color: '#F8FAFC' }}>{composer}</p>
-                  </div>
-                  <div>
-                    <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
-                      <TranslatedText maithili="एल्बम (Album)" english="Album" maithiliPlus="एल्बम" />
-                    </span>
-                    <p style={{ fontSize: '0.95rem', fontWeight: 600, color: '#F8FAFC' }}>{song.credits?.album || 'पारंपरिक लोकधारा'}</p>
-                  </div>
-                </div>
+                <details className="song-credits">
+                  <summary><TranslatedText maithili="गीतक विवरण" english="Song credits" /></summary>
+                  <dl>
+                    <dt><TranslatedText maithili="रचयिता" english="Lyricist" /></dt><dd>{writer}</dd>
+                    <dt><TranslatedText maithili="संगीतकार" english="Composer" /></dt><dd>{composer}</dd>
+                    {song.credits?.album && <><dt><TranslatedText maithili="एल्बम" english="Album" /></dt><dd>{song.credits.album}</dd></>}
+                  </dl>
+                </details>
               </div>
             </div>
 
@@ -275,13 +252,18 @@ export default async function SongDetailPage({ params, searchParams }) {
           </div>
 
           {/* 2. Interactive Synchronized Lyrics Theatre */}
-          <LyricsTheatre
+          <LyricsTheatre key={song.slug}
             lyrics={song.lyrics}
             canonicalTitle={title}
             writer={writer}
             traditionalRaga={song.traditional_raga}
             song={song}
           />
+
+          {/* 5. AI Moderated Comments Section (BELOW LYRICS) */}
+          <div id="discussion">
+            <SongDetailComments key={initialCover?.id || song.id} songId={song.id} songTitle={title} initialCover={initialCover} />
+          </div>
 
           {/* 3. Official Audio Streaming Platforms Bar (BELOW LYRICS) */}
           <StreamingLinksBar
@@ -291,71 +273,9 @@ export default async function SongDetailPage({ params, searchParams }) {
             rights={song.rights}
           />
 
-          {/* 4. Gaau Mithila StarMaker Karaoke Studio Banner (BELOW LYRICS) */}
-          <div className="glass-panel" style={{
-            padding: '24px 28px',
-            marginTop: '20px',
-            display: 'flex',
-            flexWrap: 'wrap',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: '16px',
-            background: 'linear-gradient(135deg, rgba(255, 140, 0, 0.15), rgba(255, 46, 99, 0.08))',
-            border: '1px solid rgba(255, 140, 0, 0.35)',
-            borderRadius: '16px'
-          }}>
-            <div>
-              <h3 className="font-traditional" style={{ fontSize: '1.35rem', color: '#F8FAFC', display: 'flex', alignItems: 'center', gap: '8px', margin: 0 }}>
-                <span style={{ fontSize: '1.5rem' }}>🎙️</span>
-                <TranslatedText
-                  maithili="गाउ-मिथिला स्टुडियो (Gaau-Mithila Karaoke Studio)"
-                  english="Gaau-Mithila Karaoke Studio"
-                  maithiliPlus="गाउ-मिथिला स्टुडियो"
-                />
-              </h3>
-              <p style={{ fontSize: '0.88rem', color: 'var(--text-secondary)', marginTop: '4px', maxWidth: '600px' }}>
-                <TranslatedText
-                  maithili="अपन स्वर मे एहि गीत कें रिकाॅर्ड करू, वोकल FX लगाउ आ सुर-मिथिला सोशल फीड पर साझा करू!"
-                  english="Record this song in your voice, apply vocal FX, and share to the Sur-Mithila social feed!"
-                  maithiliPlus="अपन स्वर मे एहि गीत कें रिकाॅर्ड करू, ध्वनि प्रभाव लगाउ आ सुर-मिथिला सामाजिक मंच पर साझा करू!"
-                />
-              </p>
-            </div>
-            <Link
-              href={`/studio/${slug}`}
-              style={{
-                padding: '12px 24px',
-                borderRadius: '9999px',
-                background: 'linear-gradient(135deg, #10B981, #059669)',
-                color: '#fff',
-                fontWeight: 700,
-                fontSize: '0.95rem',
-                textDecoration: 'none',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '8px',
-                boxShadow: '0 6px 18px rgba(16, 185, 129, 0.35)',
-                transition: 'transform 0.15s ease'
-              }}
-            >
-              <Mic size={18} />
-              <span>
-                <TranslatedText
-                  maithili="रिकाॅर्ड करू (Sing Cover)"
-                  english="Sing Cover"
-                  maithiliPlus="रिकाॅर्ड करू"
-                />
-              </span>
-            </Link>
-          </div>
-
-          {/* 5. AI Moderated Comments Section (BELOW LYRICS) */}
-          <div style={{ marginTop: '24px' }}>
-            <SongDetailComments songId={song.id} songTitle={title} initialCover={initialCover} />
-          </div>
-
           {/* 6. Data Provenance & Source Audit Trail */}
-          <div className="glass-panel" style={{ padding: '24px', marginTop: '24px', borderRadius: '16px' }}>
+          <details className="glass-panel song-sources">
+            <summary>स्रोत / Sources ({sources.length})</summary>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '14px', flexWrap: 'wrap', gap: '12px' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                 <ShieldCheck size={20} color="var(--accent-emerald)" />
@@ -369,14 +289,6 @@ export default async function SongDetailPage({ params, searchParams }) {
               </div>
               <SuggestEditButton song={song} />
             </div>
-            <p style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', marginBottom: '14px' }}>
-              <TranslatedText
-                maithili="एहि रचनाक लेखक, गायक एवं युट्यूब भिडियो लिंकक निर्धारण निम्नलिखित प्रामाणिक स्रोतों सं कएल गेल अछि:"
-                english="The lyricist, singer, and video sources for this composition were verified from the following sources:"
-                maithiliPlus="एहि रचनाक लेखक, गायक एवं भिडियो लिंकक निर्धारण निम्नलिखित प्रामाणिक स्रोतों सं कएल गेल अछि:"
-              />
-            </p>
-
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
               {sources.map((src, idx) => (
                 <div
@@ -414,12 +326,12 @@ export default async function SongDetailPage({ params, searchParams }) {
                     </a>
                   </div>
                   <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', whiteSpace: 'nowrap', flexShrink: 0 }}>
-                    सत्यापित तिथि: {src.checked_at || '2026-09-26'}
+                    {src.checked_at || ''}
                   </span>
                 </div>
               ))}
             </div>
-          </div>
+          </details>
         </section>
 
         {/* Up Next / Recommendations Sidebar */}

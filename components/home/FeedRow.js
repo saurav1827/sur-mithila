@@ -41,7 +41,7 @@ export default function FeedRow({ row }) {
                 <div className="row-scroller" ref={ref} onScroll={update}>
                     {row.songs.map((song) => (
                         <div className="row-item" key={song.id}>
-                            <SongCard song={song} />
+                            <SongCard song={song} queue={row.songs} />
                         </div>
                     ))}
                 </div>

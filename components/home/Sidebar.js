@@ -2,7 +2,7 @@
 
 import React from 'react';
 import Link from 'next/link';
-import { usePathname, useSearchParams } from 'next/navigation';
+import { usePathname } from 'next/navigation';
 import { Home, Flame, Music } from 'lucide-react';
 import TranslatedText from '../TranslatedText';
 
@@ -11,11 +11,12 @@ const NAV = [
     { href: '/#row-trending', icon: Flame, mai: 'चर्चित', en: 'Trending', active: () => false },
 ];
 
-export default function Sidebar({ stats, categories = [] }) {
+export default function Sidebar({ stats, categories = [], activeCategory = 'all' }) {
     const pathname = usePathname();
-    const cat = useSearchParams().get('category') || 'all';
+    const cat = activeCategory;
 
-    const validCategories = categories.filter((c) => c.count > 0);
+    const [expanded, setExpanded] = React.useState(false);
+    const validCategories = categories.filter((c) => c.count == null || c.count > 0);
 
     return (
         <aside className="feed-sidebar glass-panel" aria-label="Navigation">
@@ -30,7 +31,7 @@ export default function Sidebar({ stats, categories = [] }) {
                 {validCategories.length > 0 && (
                     <>
                         <div className="nav-group"><TranslatedText maithili="श्रेणी" english="Categories" /></div>
-                        {validCategories.map((c) => {
+                        {validCategories.slice(0, expanded || cat !== 'all' ? undefined : 8).map((c) => {
                             const isSelected = pathname === '/' && (
                                 cat === c.value ||
                                 cat === c.name ||
@@ -53,6 +54,7 @@ export default function Sidebar({ stats, categories = [] }) {
                                 </Link>
                             );
                         })}
+                        {validCategories.length > 8 && cat === 'all' && <button className="rail-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? <TranslatedText maithili="कम देखू −" english="Show less −"/> : <TranslatedText maithili="सभ श्रेणी ＋" english="All categories ＋"/>}</button>}
                     </>
                 )}
             </nav>

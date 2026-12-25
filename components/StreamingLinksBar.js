@@ -24,12 +24,7 @@ export default function StreamingLinksBar({ youtube, audio, verification, rights
         gap: '16px'
       }}>
         <div>
-          <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-            आधिकारिक संगीत मंच / Official Audio Streaming
-          </span>
-          <p style={{ fontSize: '0.92rem', fontWeight: 600, color: '#F8FAFC', marginTop: '2px' }}>
-            उच्च गुणवत्ता मे सुनू (Stream in High Definition)
-          </p>
+          <strong>अन्य मंच पर सुनू / Listen elsewhere</strong>
         </div>
 
         {/* Buttons Group */}

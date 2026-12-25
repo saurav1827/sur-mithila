@@ -1,4 +1,3 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=Hind:wght@300;400;500;600;700&display=swap');
 
 :root {
   color-scheme: dark;
@@ -28,8 +27,8 @@
   --text-muted: #71717A;
   --text-gold: #FDE047;
 
-  --font-sans: 'Inter', system-ui, -apple-system, sans-serif;
-  --font-traditional: 'Hind', 'Inter', sans-serif;
+  --font-sans: 'Inter Variable', system-ui, -apple-system, sans-serif;
+  --font-traditional: 'Hind', 'Inter Variable', sans-serif;
   --font-devanagari: 'Hind', sans-serif;
 
   --shadow-card: 0 4px 24px -4px rgba(0, 0, 0, 0.8);
@@ -474,11 +473,11 @@ button {
   .feed-sidebar {
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 1px;
     padding: 12px 10px;
     position: sticky;
     top: calc(var(--header-h, 72px) + 16px);
-    max-height: calc(100vh - var(--header-h, 72px) - 32px);
+    max-height: calc(100vh - var(--header-h, 72px));
     overflow-y: auto;
     scrollbar-width: none;
     -ms-overflow-style: none;

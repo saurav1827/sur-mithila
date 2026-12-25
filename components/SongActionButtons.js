@@ -2,17 +2,19 @@
 
 import React, { useState } from 'react';
 import Link from 'next/link';
-import { Play, Mic, Share2, Heart, Check, Sparkles } from 'lucide-react';
+import { Play, Pause, Mic, Share2, Heart, Check, Sparkles } from 'lucide-react';
 import { usePlayer } from '../context/PlayerContext';
 import { useLanguage } from '../context/LanguageContext';
 import FavoriteButton from './FavoriteButton';
 
 export default function SongActionButtons({ song }) {
-  const { playTrack, currentTrack, isPlaying } = usePlayer();
+  const { playTrack, togglePlay, currentTrack, isPlaying } = usePlayer();
   const { t, isEnglish } = useLanguage();
   const [toastMsg, setToastMsg] = useState('');
 
-  const isCurrentPlaying = currentTrack && currentTrack.song?.slug === song.slug && isPlaying;
+  const isCurrent = currentTrack?.song?.id === song.id && currentTrack?.recording?.version?.type !== 'cover';
+  const isCurrentPlaying = isCurrent && isPlaying;
+  const playLabel = isCurrentPlaying ? t('रोकू', 'Pause', 'रोकू') : isCurrent ? t('फेर बजाउ', 'Resume', 'फेर बजाउ') : t('गीत सुनू', 'Play original', 'गीत सुनू');
 
   const showToast = (msg) => {
     setToastMsg(msg);
@@ -50,18 +52,22 @@ export default function SongActionButtons({ song }) {
       <div className="hero-action-pill">
         {/* 1. Play Original Button */}
         <button
-          onClick={() => playTrack(song)}
+          onClick={() => {
+            window.dispatchEvent(new CustomEvent('sur_mithila_mode_change', { detail: 'song' }));
+            if (isCurrent) togglePlay();
+            else playTrack(song);
+          }}
           className="pill-btn-play"
-          aria-label={isCurrentPlaying ? t('बजि रहल अछि', 'Playing', 'बजि रहल अछि') : t('गीत सुनू (Play Original)', 'Play Original', 'गीत सुनू')}
+          aria-label={playLabel}
         >
-          <Play size={18} fill="#FFFFFF" />
-          <span>{isCurrentPlaying ? t('बजि रहल अछि (Playing)', 'Playing Now', 'बजि रहल अछि') : t('गीत सुनू (Play Original)', 'Play Original', 'गीत सुनू')}</span>
+          {isCurrentPlaying ? <Pause size={18} fill="currentColor" /> : <Play size={18} fill="currentColor" />}
+          <span>{playLabel}</span>
         </button>
 
         {/* 2. StarMaker-Style Karaoke Studio CTA */}
         <Link href={`/studio/${song.slug}`} className="pill-btn-studio">
           <Mic size={18} color="var(--neon-saffron)" />
-          <span>{t('काराओके गाउ (Sing Karaoke)', 'Sing Karaoke', 'काराओके गाउ')}</span>
+          <span>{t('काराओके गाउ', 'Sing Karaoke', 'काराओके गाउ')}</span>
         </Link>
 
         {/* 3. Favorite Button */}

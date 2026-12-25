@@ -2,10 +2,27 @@
 
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { useClerk, useUser } from '@clerk/nextjs';
+import { useSearchParams } from 'next/navigation';
 import LoginModal from '../components/LoginModal';
 import { setTrackingUserId } from '../lib/tracking';
 
 const AuthContext = createContext(null);
+
+// The provider stays mounted across client-side redirects from protected pages.
+function SignInRedirect({ clerkLoaded, isSignedIn, openSignIn }) {
+  const search = useSearchParams();
+  useEffect(() => {
+    if (!clerkLoaded || !search.has('signin')) return;
+    const url = new URL(window.location.href);
+    if (!url.searchParams.has('signin')) return;
+    const redirectUrl = url.searchParams.get('redirect') || '/';
+    url.searchParams.delete('signin');
+    url.searchParams.delete('redirect');
+    window.history.replaceState(null, '', url.href);
+    if (!isSignedIn) openSignIn({ redirectUrl });
+  }, [search, clerkLoaded, isSignedIn, openSignIn]);
+  return null;
+}
 
 /**
  * Thin bridge over Clerk. Same useAuth() the app already uses:
@@ -51,20 +68,6 @@ export function AuthProvider({ children }) {
       .finally(() => { if (!cancelled) setProfileLoaded(true); });
     return () => { cancelled = true; };
   }, [clerkLoaded, isSignedIn, clerkId]);
-
-  // Middleware sends signed-out visitors to /?signin=1&redirect=/target
-  useEffect(() => {
-    if (!clerkLoaded) return;
-    const params = new URLSearchParams(window.location.search);
-    if (!params.has('signin')) return;
-    const redirect = params.get('redirect');
-    params.delete('signin');
-    params.delete('redirect');
-    const qs = params.toString();
-    window.history.replaceState(null, '', window.location.pathname + (qs ? `?${qs}` : '') + window.location.hash);
-    if (!isSignedIn) setModal({ open: true, mode: 'login', redirectUrl: redirect || '/' });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [clerkLoaded]);
 
   // Close the modal as soon as sign-in completes
   useEffect(() => {
@@ -121,6 +124,9 @@ export function AuthProvider({ children }) {
 
   return (
     <AuthContext.Provider value={value}>
+      <React.Suspense fallback={null}>
+        <SignInRedirect clerkLoaded={clerkLoaded} isSignedIn={isSignedIn} openSignIn={openSignIn} />
+      </React.Suspense>
       {children}
       <LoginModal
         isOpen={modal.open}

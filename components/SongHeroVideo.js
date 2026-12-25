@@ -1,5 +1,6 @@
 'use client';
 
+import { useWatch } from './WatchProvider';
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import Link from 'next/link';
 import { usePlayer } from '../context/PlayerContext';
@@ -27,8 +28,11 @@ export default function SongHeroVideo({ youtubeId, posterUrl, title, song, initi
     isPlaying,
     setIsPlaying,
     registerPlayer,
-    unregisterPlayer
+    unregisterPlayer, finishTrack, confirmPlayback, currentTime, showPlayerToast, closePlayer
   } = usePlayer();
+  const watch = useWatch();
+  const coverEnd = useRef(null);
+  useEffect(() => { coverEnd.current = watch?.endCover; }, [watch]);
 
   const [isFullscreen, setIsFullscreen] = useState(false);
   const containerRef = useRef(null);
@@ -67,6 +71,7 @@ export default function SongHeroVideo({ youtubeId, posterUrl, title, song, initi
   };
 
   const toggleCoverPlayback = () => {
+    if (!isCoverPlaying && currentTrack) closePlayer();
     let audio = coverAudioRef.current;
     if (!audio && initialCover?.audioUrl) {
       audio = new Audio(initialCover.audioUrl);
@@ -106,6 +111,7 @@ export default function SongHeroVideo({ youtubeId, posterUrl, title, song, initi
       };
 
       audio.onended = () => {
+        coverEnd.current?.();
         setIsCoverPlaying(false);
         setCoverProgress(0);
         setCoverCurrentTime('0:00');
@@ -161,13 +167,17 @@ export default function SongHeroVideo({ youtubeId, posterUrl, title, song, initi
     };
   }, []);
 
-  const isCurrentTrackThisSong = currentTrack && currentTrack.song?.slug === song?.slug;
-  const isPlayingHere = isPlaying && isCurrentTrackThisSong;
+  const isCurrentTrackThisSong = currentTrack?.type === "youtube" && currentTrack.song?.slug === song?.slug;
+  const inlineVideo = currentTrack?.recording?.youtube?.video_id || youtubeId;
+  useEffect(() => {
+    if (isCurrentTrackThisSong && mediaMode === 'cover' && isPlaying) setMediaMode('youtube');
+  }, [isCurrentTrackThisSong, isPlaying, mediaMode]);
 
   const ytThumb = youtubeId
     ? `https://img.youtube.com/vi/${youtubeId}/maxresdefault.jpg`
     : null;
-  const imageSource = posterUrl || ytThumb || (youtubeId ? `https://img.youtube.com/vi/${youtubeId}/hqdefault.jpg` : null);
+  const [artFailed, setArtFailed] = useState(false);
+  const imageSource = artFailed ? null : posterUrl || ytThumb || (youtubeId ? `https://img.youtube.com/vi/${youtubeId}/hqdefault.jpg` : null);
 
   // Clean up registration on unmount
   useEffect(() => {
@@ -212,12 +222,20 @@ export default function SongHeroVideo({ youtubeId, posterUrl, title, song, initi
     }
   };
 
+  useEffect(() => {
+    if (isPlaying && currentTrack && coverAudioRef.current) {
+      coverAudioRef.current.pause();
+      setIsCoverPlaying(false);
+    }
+  }, [isPlaying, currentTrack]);
+
   const handleStartPlay = () => {
     playTrack(song);
   };
 
   const onReady = (event) => {
     playerRef.current = event.target;
+    if (currentTime > 0) { event.target.seekTo(currentTime, true); if (!isPlaying) event.target.pauseVideo(); }
     registerPlayer(event.target, 'youtube');
     if (isPlaying) {
       try { event.target.playVideo(); } catch (err) {}
@@ -225,12 +243,13 @@ export default function SongHeroVideo({ youtubeId, posterUrl, title, song, initi
   };
 
   const onStateChange = (event) => {
-    if (event.data === 1 && !isPlaying && setIsPlaying) {
-      setIsPlaying(true);
+    if (event.target !== playerRef.current) return;
+    if (event.data === 1) {
+      confirmPlayback(event.target);
     } else if (event.data === 2 && isPlaying && setIsPlaying) {
       setIsPlaying(false);
-    } else if (event.data === 0 && setIsPlaying) {
-      setIsPlaying(false);
+    } else if (event.data === 0) {
+      finishTrack(event.target);
     }
   };
 
@@ -253,6 +272,7 @@ export default function SongHeroVideo({ youtubeId, posterUrl, title, song, initi
           <button
             type="button"
             onClick={() => {
+              if (isCurrentTrackThisSong) closePlayer();
               setMediaMode('cover');
               if (playerRef.current) {
                 try { playerRef.current.pauseVideo(); } catch { }
@@ -558,7 +578,7 @@ export default function SongHeroVideo({ youtubeId, posterUrl, title, song, initi
             </div>
           </div>
         </div>
-      ) : youtubeId ? (
+      ) : (youtubeId || (isCurrentTrackThisSong && inlineVideo)) ? (
         <div
           ref={containerRef}
           className="song-hero-media-wrapper"
@@ -587,18 +607,20 @@ export default function SongHeroVideo({ youtubeId, posterUrl, title, song, initi
               background: '#000'
             }}>
               <YouTube
-                videoId={youtubeId}
+                videoId={inlineVideo}
                 opts={{
                   width: '100%',
                   height: '100%',
                   playerVars: {
-                    autoplay: 1,
+                    autoplay: 0,
                     controls: 1,
                     fs: 1,
                     rel: 0,
                     modestbranding: 0
                   }
                 }}
+                key={currentTrack.token}
+                onError={() => { setIsPlaying(false); showPlayerToast('Video unavailable. Try another song.'); }}
                 onReady={onReady}
                 onStateChange={onStateChange}
                 style={{ width: '100%', height: '100%' }}
@@ -653,6 +675,7 @@ export default function SongHeroVideo({ youtubeId, posterUrl, title, song, initi
               {imageSource ? (
                 <img
                   src={imageSource}
+                  onError={() => setArtFailed(true)}
                   alt={title}
                   style={{
                     width: '100%',
@@ -691,7 +714,7 @@ export default function SongHeroVideo({ youtubeId, posterUrl, title, song, initi
                   onClick={(e) => {
                     e.stopPropagation();
                     handleStartPlay();
-                    setTimeout(toggleFullscreen, 300);
+                    toggleFullscreen();
                   }}
                   title={t('पूर्ण स्क्रीन में बजाउ (Play in Full Screen)', 'Play in Full Screen', 'पूर्ण स्क्रीन में बजाउ')}
                   style={{
@@ -745,7 +768,7 @@ export default function SongHeroVideo({ youtubeId, posterUrl, title, song, initi
                 fontWeight: 500
               }}>
                 <span>{t('बजाउ (Click to Play Video)', 'Click to Play Video', 'भिडियो बजाउ')}</span>
-                <span style={{ color: 'var(--neon-saffron)' }}>{t('HD वीडियो • पूर्ण स्क्रीन', 'HD Video • Full Screen', 'HD भिडियो • पूर्ण स्क्रीन')}</span>
+                <span style={{ color: 'var(--neon-saffron)' }}>{t('YouTube', 'YouTube', 'YouTube')}</span>
               </div>
             </div>
           )}

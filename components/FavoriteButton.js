@@ -105,6 +105,9 @@ export default function FavoriteButton({ song }) {
 
   return (
     <button
+      className="favorite-action"
+      aria-pressed={isFavorited}
+      aria-label={isFavorited ? 'Remove from favorites' : 'Add to favorites'}
       onClick={toggleFavorite}
       title={isFavorited ? 'Remove from Favorites' : 'Add to Favorites'}
       style={{

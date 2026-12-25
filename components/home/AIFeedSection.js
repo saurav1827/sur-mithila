@@ -21,6 +21,8 @@ export default function AIFeedSection() {
     const [loading, setLoading] = useState(true);
     const [refreshing, setRefreshing] = useState(false);
     const [excludedIds, setExcludedIds] = useState([]);
+    const pending = useRef(null);
+    const [failed, setFailed] = useState(false);
     const scrollerRef = useRef(null);
     const [edge, setEdge] = useState({ start: true, end: false });
 
@@ -41,6 +43,10 @@ export default function AIFeedSection() {
     };
 
     const fetchRecommendations = useCallback(async (mood = activeMood, fresh = false) => {
+        pending.current?.abort();
+        const request = new AbortController();
+        pending.current = request;
+        setFailed(false);
         try {
             if (fresh) setRefreshing(true);
             else setLoading(true);
@@ -56,7 +62,7 @@ export default function AIFeedSection() {
             };
 
             const res = await fetch('/api/ai/recommendations', {
-                method: 'POST',
+                signal: request.signal, method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(payload),
             });
@@ -65,6 +71,7 @@ export default function AIFeedSection() {
             const data = await res.json();
             const newSongs = data.songs || [];
 
+            if (request.signal.aborted) return;
             setSongs(newSongs);
 
             // Record songs so fresh fetches will not repeat them
@@ -73,16 +80,17 @@ export default function AIFeedSection() {
 
             setExcludedIds((prev) => [...new Set([...prev, ...newSongIds])]);
         } catch (err) {
-            console.error('[AIFeedSection] Failed to fetch:', err);
+            if (!request.signal.aborted) setFailed(true);
         } finally {
-            setLoading(false);
-            setRefreshing(false);
+            if (pending.current === request) setLoading(false);
+            if (pending.current === request) setRefreshing(false);
         }
     }, [activeMood, excludedIds]);
 
     // Initial fetch on mount
     useEffect(() => {
         fetchRecommendations('all', false);
+        return () => pending.current?.abort();
     }, []);
 
     const handleMoodChange = (moodId) => {
@@ -98,24 +106,15 @@ export default function AIFeedSection() {
 
     return (
         <section className="ai-feed-section" aria-label="AI Recommendations">
+            {failed && <button className="btn-ghost" onClick={handleDiscoverNew}><TranslatedText maithili="लोड नहि भेल · फेर प्रयास करू" english="Couldn’t load · Retry" /></button>}
             <div className="ai-feed-header">
                 <div className="ai-feed-title-block">
-                    <div className="ai-pill-badge">
-                        <Sparkles size={14} className="sparkle-icon-animated" />
-                        <span>AI PERSONALIZED FEED</span>
-                    </div>
                     <h2 className="ai-feed-title font-traditional">
                         <TranslatedText
-                            maithili="अहाँ लेल विशेष AI अनुशंसा"
-                            english="Curated by AI for You"
+                            maithili="अहाँ लेल"
+                            english="Made for you"
                         />
                     </h2>
-                    <p className="ai-feed-subtitle font-traditional">
-                        <TranslatedText
-                            maithili="अहाँक श्रवण इतिहास, मनोदशा आ अनसुने सांस्कृतिक मोती पर आधारित"
-                            english="Tailored to your listening taste, active mood & undiscovered gems"
-                        />
-                    </p>
                 </div>
 
                 <button
@@ -183,7 +182,7 @@ export default function AIFeedSection() {
                     ) : songs.length > 0 ? (
                         songs.map((song) => (
                             <div className="row-item ai-song-item" key={song.id}>
-                                <SongCard song={song} />
+                                <SongCard song={song} queue={songs} />
                             </div>
                         ))
                     ) : (
